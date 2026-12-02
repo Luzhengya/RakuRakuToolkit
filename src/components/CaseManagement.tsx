@@ -127,6 +127,8 @@ const NEAR_DEADLINE_DAYS = 2;
 // 空なら未記入 (0 は記入済み)
 const ESTIMATE_KEYS = ['designEstimate', 'implementationEstimate', 'executionEstimate', 'reviewEstimate'] as const;
 const ACTUAL_KEYS = ['designActual', 'implActual', 'execActual', 'reviewActual'] as const;
+// 実績未記入で工数と一緒に見る実績日。設計書完了日は予定日がある案件だけ対象 (設計書フェーズが無い案件があるため)
+const ACTUAL_DATE_KEYS = ['actualStartDate', 'actualExecutionCompleteDate'] as const;
 const TEST_RESULT_KEYS = ['testTotalCount', 'bugCount', 'testBlockedCount', 'pendingConfirmCount', 'unexpectedNgCount'] as const;
 // 実績・テスト結果の記入を求める状態 (この2つは対象月フィルタに従う)
 const RESULT_REQUIRED_STATUSES = new Set(['予定通り完了', '遅延完了']);
@@ -1955,7 +1957,11 @@ function ReminderPanel({ cases, statusGroups, month, onOpen }: {
     }
     for (const c of filterByMonth(cases, month)) {
       if (!RESULT_REQUIRED_STATUSES.has(c.normStatus)) continue;
-      if (ACTUAL_KEYS.some((k) => isBlank(c[k]))) noActual.push(c.id);
+      if (
+        ACTUAL_KEYS.some((k) => isBlank(c[k])) ||
+        ACTUAL_DATE_KEYS.some((k) => isBlank(c[k])) ||
+        (!isBlank(c.tcDesignCompleteDate) && isBlank(c.actualDesignCompleteDate))
+      ) noActual.push(c.id);
       if (TEST_RESULT_KEYS.some((k) => isBlank(c[k]))) noTestResult.push(c.id);
     }
     const monthLabel = summaryMonthLabel(month);
