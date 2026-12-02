@@ -5604,16 +5604,24 @@ async function loadTestcaseIndex(dataSourceId: string): Promise<Map<string, any>
 }
 
 type TcUploadResult = { created: number; updated: number; skipped: number };
+// total = 全 CSV の行数、next = 次に処理する行位置 (最後まで終わったら null)
+type TcUploadBatchResult = TcUploadResult & { total: number; next: number | null };
+
+// 1 リクエストで Notion へ登録する行数。Notion は約 3 req/s のため 50 行 ≒ 20 秒前後。
+// 全行を 1 リクエストで登録すると Vercel の maxDuration(90秒) を超えるため、前端から分割して呼ぶ。
+const TESTCASE_NOTION_BATCH_SIZE = 50;
 
 // CSV 群を Notion の「{system}{year}」テーブルへ upsert
+// range を指定した場合は、全 CSV を通した行位置 start から limit 行だけを処理する
 async function uploadTestcasesToNotion(
   parentPageId: string,
   system: string,
   year: number,
   month: number,
   csvTexts: string[],
-  cmdbNo = ""
-): Promise<TcUploadResult> {
+  cmdbNo = "",
+  range?: { start: number; limit: number }
+): Promise<TcUploadBatchResult> {
   if (!notion) throw new Error("Notion client not configured");
   const tpl = tcTemplateFor(system);
   // 選んだシステムと CSV の形式が食い違うと、属性の無い表に書き込むことになる
@@ -5632,8 +5640,14 @@ async function uploadTestcasesToNotion(
   // 比較対象のフィールド (バージョンは比較しない: 更新時に +1 するため)
   const compareFields = tpl.fields.filter((f) => f.name !== TC_VERSION_FIELD);
 
+  const start = Math.max(0, range?.start ?? 0);
+  const end = range ? start + range.limit : Infinity;
+  let pos = 0; // 全 CSV を通した行位置
   for (const csvText of csvTexts) {
     for (const out of tpl.toRows(csvText, cmdbNo)) {
+      const inRange = pos >= start && pos < end;
+      pos++;
+      if (!inRange) continue;
       const caseNo = out[CASENO_COL];
       if (!caseNo) continue;
       const existing = index.get(caseNo);
@@ -5690,7 +5704,7 @@ async function uploadTestcasesToNotion(
       result.updated++;
     }
   }
-  return result;
+  return { ...result, total: pos, next: end < pos ? end : null };
 }
 
 // TestCase 画面用: 指定システム・年度のテーブルから全ケースを取得
@@ -6716,6 +6730,50 @@ app.get("/api/testcase-format/systems", async (_req, res) => {
   }
 });
 
+// Notion 登録先 (システム・年度・月次) をリクエストから取り出す。揃っていなければ null
+function parseTcNotionTarget(body: any): { system: string; year: number; month: number; cmdbNo: string } | null {
+  const system = String(body?.system ?? "").trim();
+  const year = Number(String(body?.year ?? "").trim());
+  const month = Number(String(body?.month ?? "").trim());
+  if (!system || !Number.isFinite(year) || year <= 0 || !Number.isFinite(month) || month < 1 || month > 12) {
+    return null;
+  }
+  // CMDB番号 は UnivContents のみ。CSV に列が無い行へ入れる
+  const cmdbNo = String(body?.cmdbNo ?? "").trim();
+  return { system, year, month, cmdbNo };
+}
+
+// Notion 登録のみを TESTCASE_NOTION_BATCH_SIZE 行ずつ行う (Excel 整形は /api/testcase-format)。
+// 前端は next が null になるまで start を進めて繰り返し呼ぶ
+app.post("/api/testcase-format/notion", upload.array("files", 20), async (req, res) => {
+  const multerFiles = req.files as Express.Multer.File[];
+  if (!multerFiles || multerFiles.length === 0) {
+    return res.status(400).json({ error: "No files provided" });
+  }
+  const target = parseTcNotionTarget(req.body);
+  if (!target) {
+    return res.status(400).json({ error: "システム・年度・月次を指定してください" });
+  }
+  const parentPageId = process.env.NOTION_TESTCASE_PARENT_PAGE_ID;
+  if (!notion || !parentPageId) {
+    return res.status(503).json({ error: "Notion 未設定 (NOTION_API_KEY / NOTION_TESTCASE_PARENT_PAGE_ID)" });
+  }
+  const startRaw = Number(String((req.body as any)?.start ?? "0").trim());
+  const start = Number.isInteger(startRaw) && startRaw >= 0 ? startRaw : 0;
+  try {
+    const csvTexts = multerFiles.map((f) => f.buffer.toString("utf8"));
+    const { system, year, month, cmdbNo } = target;
+    const result = await uploadTestcasesToNotion(parentPageId, system, year, month, csvTexts, cmdbNo, {
+      start,
+      limit: TESTCASE_NOTION_BATCH_SIZE,
+    });
+    return res.json(result);
+  } catch (e) {
+    console.error("Testcase Notion upload error:", e);
+    return res.status(500).json({ error: e instanceof Error ? e.message : "Notion 登録に失敗しました" });
+  }
+});
+
 app.post("/api/testcase-format", upload.array("files", 20), async (req, res) => {
   const multerFiles = req.files as Express.Multer.File[];
   if (!multerFiles || multerFiles.length === 0) {
@@ -6735,21 +6793,16 @@ app.post("/api/testcase-format", upload.array("files", 20), async (req, res) => 
     }
 
     // Notion 登録 (システム・年度が指定された場合のみ)。失敗しても Excel 出力は継続する
-    const system = String((req.body as any)?.system ?? "").trim();
-    const yearRaw = String((req.body as any)?.year ?? "").trim();
-    const year = Number(yearRaw);
-    const monthRaw = String((req.body as any)?.month ?? "").trim();
-    const month = Number(monthRaw);
+    const target = parseTcNotionTarget(req.body);
     let notionResult: TcUploadResult | null = null;
     let notionError: string | null = null;
-    if (system && Number.isFinite(year) && year > 0 && Number.isFinite(month) && month >= 1 && month <= 12) {
+    if (target) {
       const parentPageId = process.env.NOTION_TESTCASE_PARENT_PAGE_ID;
       if (!notion || !parentPageId) {
         notionError = "Notion 未設定 (NOTION_API_KEY / NOTION_TESTCASE_PARENT_PAGE_ID)";
       } else {
         try {
-          // CMDB番号 は UnivContents のみ。CSV に列が無い行へ入れる
-          const cmdbNo = String((req.body as any)?.cmdbNo ?? "").trim();
+          const { system, year, month, cmdbNo } = target;
           notionResult = await uploadTestcasesToNotion(parentPageId, system, year, month, csvTexts, cmdbNo);
         } catch (e) {
           console.error("Testcase Notion upload error:", e);
