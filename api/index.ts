@@ -5443,6 +5443,9 @@ function toIsoDate(raw: string): string | null {
   const m = s.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})/);
   if (!m) return null;
   const [, y, mo, d] = m;
+  // 0000-00-00 や 2/30 など実在しない日付は空扱い (Notion が受け付けないため)
+  const dt = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d)));
+  if (Number(y) < 1 || dt.getUTCMonth() !== Number(mo) - 1 || dt.getUTCDate() !== Number(d)) return null;
   return `${y}-${String(Number(mo)).padStart(2, "0")}-${String(Number(d)).padStart(2, "0")}`;
 }
 
