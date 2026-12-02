@@ -40,7 +40,7 @@ const LIST_COLUMNS = [
 
 // UnivContents (ブラウザ検証リスト) の明細列
 const UC_LIST_COLUMNS = [
-  'ケース番号', 'CMDB番号', 'course_no', 'course_name', 'CHROME',
+  'ケース番号', 'CMDB番号', 'course_no', 'course_name', 'ページ数', 'CHROME',
   ...UC_CHECK_ITEMS,
   'テスト結果', '再テスト結果', '作業者', '作業日',
 ] as const;
