@@ -35,6 +35,8 @@ type FileResult = {
 };
 
 type NotionResult = { created: number; updated: number; skipped: number };
+// /api/testcase-format/notion の応答。next が null になるまで start を進めて繰り返し呼ぶ
+type NotionBatchResult = NotionResult & { total: number; next: number | null };
 
 type FormatResponse = {
   results: FileResult[];
@@ -64,6 +66,8 @@ export default function TestCaseOrganize({ onBack }: { onBack: () => void }) {
   // UnivContents のみ。CSV に CMDB番号 列が無い行へ入れ、案件との突き合わせに使う
   const [cmdbNo, setCmdbNo] = useState('');
   const uc = isUnivContents(selectedSystem);
+  // Notion 登録の進捗 (登録中のみ。total は1回目の応答で確定するまで 0)
+  const [notionProgress, setNotionProgress] = useState<{ done: number; total: number } | null>(null);
 
   const {
     files,
@@ -105,16 +109,10 @@ export default function TestCaseOrganize({ onBack }: { onBack: () => void }) {
     setError(null);
     setResponse(null);
 
+    // ① Excel 整形 (Notion 登録は含めない。大量行だと 1 リクエストでは時間上限を超えるため ② で分割する)
     try {
       const formData = new FormData();
       files.forEach((f) => formData.append('files', f));
-      if (withNotion && selectedSystem) {
-        formData.append('system', selectedSystem);
-        formData.append('year', String(selectedYear));
-        formData.append('month', String(selectedMonth));
-        if (uc && cmdbNo.trim()) formData.append('cmdbNo', cmdbNo.trim());
-      }
-
       const res = await fetch('/api/testcase-format', { method: 'POST', body: formData });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -125,8 +123,53 @@ export default function TestCaseOrganize({ onBack }: { onBack: () => void }) {
     } catch (err) {
       setError(err instanceof Error ? err.message : '整形に失敗しました。再試行してください');
       console.error(err);
-    } finally {
       setLoading(false);
+      return;
+    }
+    setLoading(false);
+
+    // ② Notion 登録をサーバー側の上限行数ずつ繰り返す
+    if (withNotion && selectedSystem) await registerToNotion();
+  };
+
+  // 途中で失敗しても、登録済みの行は再実行時に差分なしでスキップされるため、もう一度実行すれば残りが登録される
+  const registerToNotion = async () => {
+    const acc: NotionResult = { created: 0, updated: 0, skipped: 0 };
+    let start = 0;
+    let total = 0;
+    setNotionProgress({ done: 0, total: 0 });
+    try {
+      for (;;) {
+        const formData = new FormData();
+        files.forEach((f) => formData.append('files', f));
+        formData.append('system', selectedSystem);
+        formData.append('year', String(selectedYear));
+        formData.append('month', String(selectedMonth));
+        if (uc && cmdbNo.trim()) formData.append('cmdbNo', cmdbNo.trim());
+        formData.append('start', String(start));
+
+        const res = await fetch('/api/testcase-format/notion', { method: 'POST', body: formData });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error((body as { error?: string }).error || `Notion 登録に失敗しました（HTTP ${res.status}）`);
+        }
+        const r = body as NotionBatchResult;
+        acc.created += r.created;
+        acc.updated += r.updated;
+        acc.skipped += r.skipped;
+        total = r.total;
+        if (r.next === null) break;
+        start = r.next;
+        setNotionProgress({ done: start, total });
+      }
+      setResponse((prev) => (prev ? { ...prev, notionResult: acc } : prev));
+    } catch (err) {
+      console.error(err);
+      const msg = err instanceof Error ? err.message : 'Notion 登録に失敗しました';
+      const where = total > 0 ? `（${start} / ${total} 件まで処理済み。もう一度実行すると残りから登録されます）` : '';
+      setResponse((prev) => (prev ? { ...prev, notionError: msg + where } : prev));
+    } finally {
+      setNotionProgress(null);
     }
   };
 
@@ -240,6 +283,26 @@ export default function TestCaseOrganize({ onBack }: { onBack: () => void }) {
                     className="h-full w-1/3 bg-sky-400 rounded-full"
                     animate={{ x: ['-100%', '300%'] }}
                     transition={{ repeat: Infinity, duration: 1.2, ease: 'easeInOut' }}
+                  />
+                </div>
+              </div>
+            ) : notionProgress ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-neutral-600 flex items-center gap-2">
+                    <Loader2 size={14} className="animate-spin" />
+                    Notion 登録中...（画面を閉じずにお待ちください）
+                  </span>
+                  {notionProgress.total > 0 && (
+                    <span className="tabular-nums text-neutral-500">
+                      {notionProgress.done} / {notionProgress.total} 件
+                    </span>
+                  )}
+                </div>
+                <div className="w-full h-2 bg-neutral-100 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-400 rounded-full transition-all"
+                    style={{ width: `${notionProgress.total > 0 ? (notionProgress.done / notionProgress.total) * 100 : 0}%` }}
                   />
                 </div>
               </div>
