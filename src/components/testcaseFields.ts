@@ -76,14 +76,14 @@ export const UC_CHECK_OPTIONS = ['', 'OK', 'NG'] as const;
 export const UC_EDITABLE_FIELDS = new Set<string>([
   'CMDB番号', 'course_no', 'course_name', '版数', 'CHROME', ...UC_CHECK_ITEMS,
   'テスト結果', '再テスト結果', '再実施日', '再実施者', '備考',
-  '作業者', '作業日', '確認者', '確認日',
+  '作業者', '作業日', '確認者', '確認日', 'ページ数',
 ]);
 
 export const UC_PRIMARY_FIELDS = ['course_name', '備考'] as const;
 export const UC_HIGHLIGHT_FIELDS = ['テスト結果', 'CHROME'] as const;
 export const UC_SECONDARY_FIELDS = [
   'システム', '月次', 'CMDB番号',
-  'course_no', '版数',
+  'course_no', '版数', 'ページ数',
   '作業者', '作業日', '確認者', '確認日',
   'バージョン',
 ] as const;

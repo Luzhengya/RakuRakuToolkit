@@ -5308,6 +5308,7 @@ const UC_HEADERS = [
   "course_id", "course_no", "course_name", "版数", "CHROME",
   ...UC_CHECK_ITEMS,
   "結果", "備考", "作業者", "作業日", "確認者", "確認日",
+  "ページ数", // 末尾に足す (既存の列位置を動かさない)
 ];
 const UC_RESULT_COL = UC_HEADERS.indexOf("結果");
 // CMDB番号 は Excel に出さない。CSV に列があればその値、無ければアップロード時の指定値
@@ -5331,6 +5332,7 @@ const UC_NOTION_FIELDS: TcField[] = [
   { name: "作業日", kind: "date", col: UC_RESULT_COL + 3 },
   { name: "確認者", kind: "rich_text", col: UC_RESULT_COL + 4 },
   { name: "確認日", kind: "date", col: UC_RESULT_COL + 5 },
+  { name: "ページ数", kind: "number", col: UC_HEADERS.indexOf("ページ数") },
   { name: "バージョン", kind: "number", col: null },
 ];
 
@@ -6564,7 +6566,7 @@ const TESTCASE_EDITABLE_FIELDS = new Set([
   "再テスト結果", "再実施日", "再実施者", "関連NO", "備考",
   // UnivContents (ケース番号/システム/月次/バージョンは同じ理由で対象外)
   "course_no", "course_name", "版数", "CHROME", ...UC_CHECK_ITEMS,
-  "作業者", "作業日", "確認者", "確認日",
+  "作業者", "作業日", "確認者", "確認日", "ページ数",
 ]);
 
 // テストケース1件を更新する
