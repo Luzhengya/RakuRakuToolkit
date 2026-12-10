@@ -4957,6 +4957,81 @@ app.get("/api/quality/ai-docs", async (req, res) => {
   }
 });
 
+// ── 品質管理 > Playwright自動化（プロジェクト DB＋実績 DB。閲覧のみで入力は Notion で行う） ──
+let playwrightCache: { data: any; ts: number } | null = null;
+
+/** 対象月を YYYY-MM に揃える（2026-12 / 2026/12 / 202612）。読めなければ実行日（2026/10/20-2026/10/27 等）の開始日の年月 */
+function normalizeRunMonth(raw: string, runDate: string): string {
+  const m = raw.match(/^(\d{4})\D?(\d{1,2})/) ?? runDate.match(/^(\d{4})\D(\d{1,2})/);
+  return m ? `${m[1]}-${m[2].padStart(2, "0")}` : "";
+}
+
+// GET /api/quality/playwright — プロジェクト一覧＋実行実績（?refresh=1 でキャッシュを無視）
+app.get("/api/quality/playwright", async (req, res) => {
+  const projectDbId = process.env.NOTION_PLAYWRIGHT_PROJECTS_DATABASE_ID;
+  const runDbId = process.env.NOTION_PLAYWRIGHT_RUNS_DATABASE_ID;
+  if (!notion || !projectDbId || !runDbId) {
+    return res.status(503).json({ error: "Playwright databases not configured" });
+  }
+  if (req.query.refresh !== "1" && playwrightCache && Date.now() - playwrightCache.ts < AI_REVIEWS_CACHE_TTL) {
+    return res.json(playwrightCache.data);
+  }
+  try {
+    const [projectPages, runPages] = await Promise.all([queryAllPages(projectDbId), queryAllPages(runDbId)]);
+    const num = (p: any) => (typeof p?.number === "number" ? p.number : null) as number | null;
+    const projects = projectPages
+      .map((page: any) => {
+        const p = page.properties ?? {};
+        return {
+          id: page.id as string,
+          url: page.url ?? "",
+          name: propertyToPlainText(p["プロジェクト"]),
+          stage: p["段階"]?.select?.name ?? "",
+          total: num(p["対象総数"]),
+          done: num(p["自動化済み数"]),
+          checkItems: propertyToPlainText(p["自動化チェック項目"]).split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
+          nextStep: propertyToPlainText(p["次のステップ"]),
+          codeUrl: propertyToPlainText(p["コードURL"]),
+          usageUrl: propertyToPlainText(p["利用手順URL"]),
+          creationUrl: propertyToPlainText(p["作成手順URL"]),
+        };
+      })
+      .filter((pj) => pj.name)
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const runs = runPages
+      .map((page: any) => {
+        const p = page.properties ?? {};
+        // 実行日は案件単位の作業期間（テキスト。例：2026/10/20-2026/10/27）
+        const runDate = propertyToPlainText(p["実行日"]);
+        return {
+          id: page.id as string,
+          url: page.url ?? "",
+          title: propertyToPlainText(p["案件名"]),
+          project: p["プロジェクト"]?.select?.name ?? "",
+          cmdb: propertyToPlainText(p["CMDB番号"]),
+          month: normalizeRunMonth(propertyToPlainText(p["対象月"]), runDate),
+          runDate,
+          count: num(p["実行件数"]),
+          manualHours: num(p["手動工数(h)"]),
+          singleHours: num(p["自動化時間_シングル(h)"]),
+          multiHours: num(p["自動化時間_マルチ(h)"]),
+          workers: num(p["workers数"]),
+          runner: propertyToPlainText(p["実行者"]),
+          note: propertyToPlainText(p["備考"]),
+        };
+      })
+      // 案件名も実行件数も空の行（Notion で作りかけの行）は出さない
+      .filter((r) => r.title || r.count != null)
+      .sort((a, b) => b.month.localeCompare(a.month) || b.runDate.localeCompare(a.runDate));
+    const data = { projects, runs };
+    playwrightCache = { data, ts: Date.now() };
+    return res.json(data);
+  } catch (error) {
+    console.error("Quality playwright error:", error);
+    return res.status(500).json({ error: "Failed to load playwright data" });
+  }
+});
+
 // GET /api/stats/needs/:id/children — ニーズ子ページ HTML
 app.get("/api/stats/needs/:id/children", async (req, res) => {
   if (!notion) return res.status(503).json({ error: "Notion API credentials not configured" });

@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } f
 import { ChevronDown, ExternalLink, Loader2, RefreshCw, Save } from 'lucide-react';
 import { BugLeakPage, GradeBadge, MonthCalendar, RadarChart } from './DataStatsPanel';
 import PerformanceFeedback from './PerformanceFeedback';
+import PlaywrightAutomation from './PlaywrightAutomation';
 import { Breadcrumb, CARD, CardHeader, ErrorAlert, ROW_FOCUS, TABLE_HEAD_ROW, clickableRowProps, expandableRowProps } from './shared/ui';
 import { useSubRoute } from '../hooks/useSubRoute';
 import { Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
@@ -82,6 +83,7 @@ const TABS = [
   { id: 'ai-docs', title: 'AI資料' },
   { id: 'bugleak', title: '不具合流出確認' },
   { id: 'feedback', title: '実績フィードバック' },
+  { id: 'playwright', title: 'Playwright自動化' },
 ] as const;
 
 // ── Helpers ──
@@ -1113,6 +1115,8 @@ export default function QualityManagement({ onBack }: { onBack: () => void }) {
         <BugLeakPage key={reloadKey} />
       ) : !issuesOpen && tab === 'feedback' ? (
         <PerformanceFeedback reloadKey={reloadKey} />
+      ) : !issuesOpen && tab === 'playwright' ? (
+        <PlaywrightAutomation reloadKey={reloadKey} />
       ) : !issuesOpen && tab === 'ai-designs' ? (
         <AiDesignView
           monthKey={monthKey}
