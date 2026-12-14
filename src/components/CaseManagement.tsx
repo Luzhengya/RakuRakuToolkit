@@ -486,8 +486,12 @@ export default function CaseManagement({ onBack, onNavigate }: { onBack: () => v
         const b = await res.json().catch(() => ({}));
         throw new Error((b as any).error || '作成に失敗しました');
       }
+      const created = await res.json().catch(() => ({}));
       setCreating(false);
       await loadTree();
+      if ((created as any).achievementCreated === false) {
+        window.alert('子案件は作成しましたが、実績行の作成に失敗しました。データ統計 > 実績データ統計の「未関連の子案件」から追加してください');
+      }
     } catch (e) {
       setFormError(e instanceof Error ? e.message : '作成に失敗しました');
     } finally {
@@ -525,9 +529,13 @@ export default function CaseManagement({ onBack, onNavigate }: { onBack: () => v
     try {
       const res = await fetch(`/api/case-management/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (!res.ok) throw new Error('削除に失敗しました');
+      const deleted = await res.json().catch(() => ({}));
       setDeleteConfirm(null);
       setEditingCase(null);
       await loadTree();
+      if ((deleted as any).achievementArchiveFailed) {
+        window.alert('案件は削除しましたが、関連する実績行の削除に失敗しました。データ統計 > 実績データ統計から削除してください');
+      }
     } catch (e) {
       setFormError(e instanceof Error ? e.message : '削除に失敗しました');
     } finally {

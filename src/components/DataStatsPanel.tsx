@@ -2,13 +2,16 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSubRoute } from '../hooks/useSubRoute';
 import {
   AlertCircle,
+  AlertTriangle,
   BarChart3,
   Bot,
   Check,
+  CheckCircle2,
   CheckSquare,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Clock,
   Database,
   ExternalLink,
@@ -16,6 +19,7 @@ import {
   Loader2,
   Pencil,
   Plus,
+  RefreshCw,
   Save,
   Star,
   Trash2,
@@ -965,6 +969,416 @@ function ChecklistPage() {
   );
 }
 
+// ── Part 4.5: Performance (実績データ統計) Page ──
+// 実績表 (NOTION_PERFORMANCE_DATABASE_ID) の一覧。整合性判定と「自分担当を除外」は画面側だけで行う。
+
+interface PerfCase {
+  id: string; month: string; system: string; projectName: string;
+  assignee: string; status: string; japanCaseCount: string; japanBugCount: string;
+}
+interface PerfItem {
+  id: string; cmdb: string; comment: string; confirmResult: string; stepCount: string;
+  japanTestCount: string; japanNgCount: string;
+  readonly: Record<string, string>; caseIds: string[];
+}
+interface PerfData { items: PerfItem[]; cases: Record<string, PerfCase>; unlinked: PerfCase[]; myAssignee: string }
+
+type PerfCheck = 'ok' | 'mismatch' | 'blank';
+
+// 画面表示名 → Notion の公式列名
+const PERF_COL = { month: '月次', system: 'システム', caseName: 'テスト内容', testType: 'テスト種類', hainanCount: 'Test総件数', hainanNg: 'TCNG数' } as const;
+// 整合性を見る組 (実績表の列キー ↔ 進捗DB の値)
+const PERF_PAIRS: { label: string; perfKey: 'japanTestCount' | 'japanNgCount'; caseKey: 'japanCaseCount' | 'japanBugCount'; caseLabel: string }[] = [
+  { label: '日本テスト件数', perfKey: 'japanTestCount', caseKey: 'japanCaseCount', caseLabel: '日本側case数' },
+  { label: '日本NG数', perfKey: 'japanNgCount', caseKey: 'japanBugCount', caseLabel: '日本側NG数' },
+];
+// 一覧の列 (システムはグループ見出しで示すため列には出さない)
+const PERF_LIST_COLS: { label: string; numeric: boolean }[] = [
+  { label: '月次', numeric: false }, { label: 'CMDB', numeric: false }, { label: '案件名', numeric: false },
+  { label: 'テスト種類', numeric: false }, { label: '海南テスト件数', numeric: true }, { label: '海南NG数', numeric: true },
+  { label: '日本テスト件数', numeric: true }, { label: '日本NG数', numeric: true }, { label: '整合性', numeric: false },
+];
+const PERF_EDIT_FIELDS: { key: keyof PerfItem; label: string; integer: boolean }[] = [
+  { key: 'cmdb', label: 'CMDB', integer: false },
+  { key: 'japanTestCount', label: '日本テスト件数', integer: true },
+  { key: 'japanNgCount', label: '日本NG数', integer: true },
+  { key: 'stepCount', label: '修正ステップ数', integer: true },
+  { key: 'confirmResult', label: '確認結果', integer: false },
+  { key: 'comment', label: 'コメント', integer: false },
+];
+const PERF_EXCLUDE_MINE_KEY = 'performance.excludeMine';
+
+const splitList = (s: string) => s.split(/[,、]/).map((v) => v.trim()).filter(Boolean);
+
+// 進捗DB 側の値は関連案件の合計。1件でも空なら空 (未入力) とみなす
+function sumCaseValue(cases: PerfCase[], key: 'japanCaseCount' | 'japanBugCount'): string {
+  if (cases.length === 0 || cases.some((c) => c[key] === '')) return '';
+  return String(cases.reduce((s, c) => s + Number(c[key]), 0));
+}
+
+function checkPair(perfValue: string, caseValue: string): PerfCheck {
+  if (perfValue === '' || caseValue === '') return 'blank';
+  return Number(perfValue) === Number(caseValue) ? 'ok' : 'mismatch';
+}
+
+function perfChecks(item: PerfItem, cases: Record<string, PerfCase>) {
+  const related = item.caseIds.map((id) => cases[id]).filter(Boolean);
+  return PERF_PAIRS.map((p) => {
+    const caseValue = sumCaseValue(related, p.caseKey);
+    return { ...p, perfValue: item[p.perfKey], caseValue, result: checkPair(item[p.perfKey], caseValue) };
+  });
+}
+
+// 色だけに頼らず、アイコンと文言でも区別する
+function PerfCheckBadge({ results }: { results: PerfCheck[] }) {
+  const base = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium whitespace-nowrap';
+  if (results.every((r) => r === 'ok')) return <span className={`${base} bg-emerald-50 border-emerald-200 text-emerald-700`}><CheckCircle2 size={12} aria-hidden />一致</span>;
+  if (results.includes('mismatch')) return <span className={`${base} bg-red-50 border-red-200 text-red-700`}><AlertTriangle size={12} aria-hidden />不一致・要確認</span>;
+  return <span className={`${base} bg-amber-50 border-amber-200 text-amber-700`}><AlertTriangle size={12} aria-hidden />未入力・要確認</span>;
+}
+
+// AIレビュー画面の SummaryCard (center) と同じ見た目
+function PerfSummaryCard({ label, value, sub, tone = 'text-neutral-800' }: { label: string; value: number; sub?: string; tone?: string }) {
+  return (
+    <div className="bg-white border border-neutral-200 rounded-xl p-3 flex flex-col h-full">
+      <div className="text-xs text-neutral-400">{label}</div>
+      <div className={`flex-1 flex items-center justify-center text-2xl font-bold ${tone}`}>{value}</div>
+      <div className="h-7 text-xs text-neutral-400 text-center leading-snug">{sub}</div>
+    </div>
+  );
+}
+
+function PerformancePage() {
+  const [data, setData] = useState<PerfData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  // 月次カレンダー (AIレビュー画面と同じ)。月未選択＝全月
+  const [filterYear, setFilterYear] = useState(new Date().getFullYear());
+  const [filterMonth, setFilterMonth] = useState<number | null>(new Date().getMonth() + 1);
+  const month = filterMonth == null ? '' : `${filterYear}${String(filterMonth).padStart(2, '0')}`;
+  const [system, setSystem] = useState('');
+  const [onlyIssues, setOnlyIssues] = useState(false);
+  const [excludeMine, setExcludeMine] = useState(() => { try { return localStorage.getItem(PERF_EXCLUDE_MINE_KEY) === '1'; } catch { return false; } });
+  const [showUnlinked, setShowUnlinked] = useState(false);
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [adding, setAdding] = useState(false);
+  const [selected, setSelected] = useState<PerfItem | null>(null);
+
+  const load = useCallback(async (refresh = false) => {
+    setLoading(true);
+    try {
+      const res = await fetch(`/api/stats/performance${refresh ? '?refresh=true' : ''}`);
+      if (!res.ok) throw new Error();
+      setData(await res.json());
+      setError(null);
+    } catch { setError('読み込みに失敗しました'); } finally { setLoading(false); }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const toggleExcludeMine = () => {
+    setExcludeMine((v) => { try { localStorage.setItem(PERF_EXCLUDE_MINE_KEY, v ? '0' : '1'); } catch { /* ignore */ } return !v; });
+  };
+
+  const myAssignee = data?.myAssignee ?? '';
+  const isMine = useCallback((cs: PerfCase[]) => !!myAssignee && cs.some((c) => splitList(c.assignee).includes(myAssignee)), [myAssignee]);
+
+  const systemOptions = useMemo(() => {
+    if (!data) return [];
+    const set = new Set<string>();
+    data.items.forEach((i) => splitList(i.readonly[PERF_COL.system] ?? '').forEach((s) => set.add(s)));
+    data.unlinked.forEach((c) => splitList(c.system).forEach((s) => set.add(s)));
+    return Array.from(set).sort();
+  }, [data]);
+
+  const rows = useMemo(() => {
+    if (!data) return [];
+    return data.items
+      .map((item) => {
+        const related = item.caseIds.map((id) => data.cases[id]).filter(Boolean);
+        return { item, related, checks: perfChecks(item, data.cases).map((c) => c.result) };
+      })
+      .filter(({ item, related, checks }) => {
+        if (month && item.readonly[PERF_COL.month] !== month) return false;
+        if (system && !splitList(item.readonly[PERF_COL.system] ?? '').includes(system)) return false;
+        if (onlyIssues && checks.every((c) => c === 'ok')) return false;
+        if (excludeMine && isMine(related)) return false;
+        return true;
+      })
+      .sort((a, b) =>
+        (a.item.readonly[PERF_COL.system] ?? '').localeCompare(b.item.readonly[PERF_COL.system] ?? '')
+        || (b.item.readonly[PERF_COL.month] ?? '').localeCompare(a.item.readonly[PERF_COL.month] ?? ''));
+  }, [data, month, system, onlyIssues, excludeMine, isMine]);
+
+  const unlinked = useMemo(() => {
+    if (!data) return [];
+    return data.unlinked.filter((c) =>
+      (!month || c.month === month)
+      && (!system || splitList(c.system).includes(system))
+      && !(excludeMine && isMine([c])));
+  }, [data, month, system, excludeMine, isMine]);
+
+  const issueCount = rows.filter((r) => !r.checks.every((c) => c === 'ok')).length;
+
+  const addRows = async (caseIds: string[]) => {
+    if (adding || caseIds.length === 0) return;
+    setAdding(true);
+    try {
+      const res = await fetch('/api/stats/performance', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ caseIds }) });
+      if (!res.ok) throw new Error();
+      const r = await res.json();
+      if (r.failed?.length) setError(`${r.failed.length}件の追加に失敗しました`);
+      setChecked(new Set());
+      await load(true);
+    } catch { setError('追加に失敗しました'); } finally { setAdding(false); }
+  };
+
+  if (loading && !data) return <div className="flex items-center justify-center py-20 text-neutral-400"><Loader2 size={20} className="animate-spin mr-2" />読み込み中...</div>;
+
+  return (
+    <div className="space-y-3">
+      {error && <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-2 text-red-600 text-xs flex items-center gap-1.5"><AlertCircle size={14} aria-hidden />{error}<button type="button" onClick={() => setError(null)} aria-label="閉じる" className="ml-auto p-0.5 rounded hover:bg-red-100"><X size={12} /></button></div>}
+
+      <div className="flex flex-col md:flex-row md:items-stretch gap-4">
+        <div className="flex-1 min-w-0 flex flex-col gap-3">
+          <div className="grid grid-cols-3 gap-3 flex-1">
+            <PerfSummaryCard label="実績行" value={rows.length} sub={month ? `${filterYear}年${filterMonth}月` : '全月'} />
+            <PerfSummaryCard label="要確認" value={issueCount} sub="不一致・未入力" tone={issueCount > 0 ? 'text-amber-600' : 'text-neutral-800'} />
+            <button
+              type="button"
+              onClick={() => setShowUnlinked((v) => !v)}
+              aria-expanded={showUnlinked}
+              aria-controls="perf-unlinked"
+              className="text-left rounded-xl transition-shadow hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            >
+              <PerfSummaryCard label="未関連の子案件" value={unlinked.length} sub={showUnlinked ? '一覧を閉じる' : 'クリックで一覧を表示'} tone={unlinked.length > 0 ? 'text-blue-600' : 'text-neutral-800'} />
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-3 items-center text-xs bg-white border border-neutral-200 rounded-xl px-3 py-2">
+            <label className="inline-flex items-center gap-1.5">
+              <span className="text-neutral-500">システム</span>
+              <select value={system} onChange={(e) => setSystem(e.target.value)} className="border border-neutral-300 rounded-md px-2 py-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+                <option value="">全て</option>
+                {systemOptions.map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" checked={onlyIssues} onChange={(e) => setOnlyIssues(e.target.checked)} className="accent-blue-600" />要確認のみ
+            </label>
+            <label className={`inline-flex items-center gap-1.5 ${myAssignee ? 'cursor-pointer' : 'opacity-40 cursor-not-allowed'}`} title={myAssignee ? myAssignee : 'test_attribute の ACHIEVEMENT_MY_ASSIGNEE が未設定です'}>
+              <input type="checkbox" checked={excludeMine && !!myAssignee} disabled={!myAssignee} onChange={toggleExcludeMine} className="accent-blue-600" />自分担当の案件を除外
+            </label>
+            <button type="button" onClick={() => load(true)} disabled={loading} className="ml-auto inline-flex items-center gap-1 px-3 py-1.5 border border-neutral-300 rounded-lg text-neutral-600 hover:bg-neutral-50 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+              <RefreshCw size={12} className={loading ? 'animate-spin' : ''} aria-hidden />再読込
+            </button>
+          </div>
+        </div>
+        <MonthCalendar year={filterYear} month={filterMonth} onSelect={(y, m) => { setFilterYear(y); setFilterMonth(m); }} />
+      </div>
+
+      {showUnlinked && (
+        <div id="perf-unlinked" className="bg-white border border-blue-200 rounded-xl p-3 space-y-2 shadow-sm">
+          <div className="flex items-center gap-2 text-xs">
+            <span className="font-semibold text-neutral-700">実績行の無い子案件</span>
+            <span className="text-neutral-400">（{month ? `${filterYear}年${filterMonth}月` : '全月'}）</span>
+            <button type="button" onClick={() => setShowUnlinked(false)} aria-label="一覧を閉じる" className="p-1 text-neutral-400 hover:text-neutral-700 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"><ChevronUp size={14} /></button>
+            <button type="button" onClick={() => addRows(Array.from(checked))} disabled={adding || checked.size === 0} className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50">
+              {adding ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}選択した{checked.size}件を追加
+            </button>
+          </div>
+          <div className="overflow-x-auto bg-white border border-neutral-200 rounded-lg">
+            <table className="w-full text-xs">
+              <thead><tr className="border-b text-left text-neutral-500">
+                <th className="py-2 px-2 w-6"><input type="checkbox" aria-label="すべて選択" checked={unlinked.length > 0 && unlinked.every((c) => checked.has(c.id))} onChange={(e) => setChecked(e.target.checked ? new Set(unlinked.map((c) => c.id)) : new Set())} /></th>
+                <th className="py-2 px-2 font-medium">月次</th><th className="py-2 px-2 font-medium">システム</th><th className="py-2 px-2 font-medium">案件名</th>
+                <th className="py-2 px-2 font-medium">担当者</th><th className="py-2 px-2 font-medium">状態</th><th className="py-2 px-2 w-16"></th>
+              </tr></thead>
+              <tbody>
+                {unlinked.map((c) => (
+                  <tr key={c.id} className="border-b border-neutral-100 hover:bg-neutral-50">
+                    <td className="py-1.5 px-2"><input type="checkbox" aria-label={`${c.projectName} を選択`} checked={checked.has(c.id)} onChange={(e) => setChecked((prev) => { const n = new Set(prev); if (e.target.checked) n.add(c.id); else n.delete(c.id); return n; })} /></td>
+                    <td className="py-1.5 px-2">{c.month}</td><td className="py-1.5 px-2">{c.system}</td><td className="py-1.5 px-2">{c.projectName}</td>
+                    <td className="py-1.5 px-2">{c.assignee}</td><td className="py-1.5 px-2">{c.status}</td>
+                    <td className="py-1.5 px-2"><button type="button" onClick={() => addRows([c.id])} disabled={adding} className="inline-flex items-center gap-0.5 text-blue-600 hover:underline disabled:opacity-50"><Plus size={12} />追加</button></td>
+                  </tr>
+                ))}
+                {unlinked.length === 0 && <tr><td colSpan={7} className="text-center py-4 text-neutral-400">該当なし</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      <div className="overflow-x-auto bg-white border border-neutral-200 rounded-xl shadow-sm">
+        <table className="w-full text-xs">
+          <thead><tr className="border-b border-neutral-200 text-neutral-500 bg-neutral-50/60">
+            {PERF_LIST_COLS.map((c) => <th key={c.label} scope="col" className={`py-2.5 px-3 font-medium whitespace-nowrap ${c.numeric ? 'text-right' : 'text-left'}`}>{c.label}</th>)}
+          </tr></thead>
+          <tbody>
+            {rows.map(({ item, checks }, idx) => {
+              const sys = item.readonly[PERF_COL.system] ?? '';
+              const isNewGroup = idx === 0 || sys !== (rows[idx - 1].item.readonly[PERF_COL.system] ?? '');
+              const groupCount = isNewGroup ? rows.filter((r) => (r.item.readonly[PERF_COL.system] ?? '') === sys).length : 0;
+              const header = isNewGroup ? (
+                <tr key={`g-${item.id}`} className="bg-neutral-100/70 border-b border-neutral-200">
+                  <th colSpan={PERF_LIST_COLS.length} scope="colgroup" className="py-1.5 px-3 text-left font-semibold text-neutral-700">
+                    {sys || '（システム未設定）'}<span className="ml-2 font-normal text-neutral-400">{groupCount}件</span>
+                  </th>
+                </tr>
+              ) : null;
+              return [
+                header,
+                <tr
+                  key={item.id}
+                  tabIndex={0}
+                  onClick={() => setSelected(item)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelected(item); } }}
+                  aria-label={`${item.cmdb} の詳細を開く`}
+                  className="border-b border-neutral-100 hover:bg-blue-50/50 cursor-pointer transition-colors focus:outline-none focus-visible:bg-blue-50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
+                >
+                  <td className="py-2 px-3 whitespace-nowrap text-neutral-500">{item.readonly[PERF_COL.month]}</td>
+                  <td className="py-2 px-3 max-w-[160px] truncate font-medium text-neutral-800" title={item.cmdb}>{item.cmdb}</td>
+                  <td className="py-2 px-3 max-w-[280px] truncate" title={item.readonly[PERF_COL.caseName]}>{item.readonly[PERF_COL.caseName]}</td>
+                  <td className="py-2 px-3 whitespace-nowrap">{item.readonly[PERF_COL.testType]}</td>
+                  <td className="py-2 px-3 text-right tabular-nums">{item.readonly[PERF_COL.hainanCount]}</td>
+                  <td className="py-2 px-3 text-right tabular-nums">{item.readonly[PERF_COL.hainanNg]}</td>
+                  <td className="py-2 px-3 text-right tabular-nums">{item.japanTestCount || <span className="text-neutral-300">—</span>}</td>
+                  <td className="py-2 px-3 text-right tabular-nums">{item.japanNgCount || <span className="text-neutral-300">—</span>}</td>
+                  <td className="py-2 px-3 whitespace-nowrap"><PerfCheckBadge results={checks} /></td>
+                </tr>,
+              ];
+            })}
+            {rows.length === 0 && <tr><td colSpan={PERF_LIST_COLS.length} className="text-center py-8 text-neutral-400">データなし</td></tr>}
+          </tbody>
+        </table>
+      </div>
+
+      {selected && data && (
+        <PerformanceDialog
+          item={selected}
+          cases={data.cases}
+          onClose={() => setSelected(null)}
+          onChanged={async () => { setSelected(null); await load(true); }}
+        />
+      )}
+    </div>
+  );
+}
+
+function PerformanceDialog({ item, cases, onClose, onChanged }: { item: PerfItem; cases: Record<string, PerfCase>; onClose: () => void; onChanged: () => Promise<void> }) {
+  const [form, setForm] = useState<Record<string, string>>(() => Object.fromEntries(PERF_EDIT_FIELDS.map((f) => [f.key, String(item[f.key] ?? '')])));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const related = item.caseIds.map((id) => cases[id]).filter(Boolean);
+  // 比較表は編集中の値で判定し直す (保存前に一致するか確認できるように)
+  const checks = perfChecks({ ...item, japanTestCount: form.japanTestCount.trim(), japanNgCount: form.japanNgCount.trim() }, cases);
+
+  const save = async () => {
+    for (const f of PERF_EDIT_FIELDS) {
+      const v = form[f.key].trim();
+      if (f.integer && v !== '' && !/^\d+$/.test(v)) { setError(`${f.label} は0以上の整数で入力してください`); return; }
+      if (f.key === 'cmdb' && !v) { setError('CMDB は必須です'); return; }
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/stats/performance/${encodeURIComponent(item.id)}/update`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form) });
+      if (!res.ok) { const b = await res.json().catch(() => ({})); throw new Error((b as any).error || '更新に失敗しました'); }
+      await onChanged();
+    } catch (e) { setError(e instanceof Error ? e.message : '更新に失敗しました'); } finally { setSaving(false); }
+  };
+
+  const remove = async () => {
+    setConfirmDelete(false);
+    setSaving(true);
+    try {
+      const res = await fetch(`/api/stats/performance/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error();
+      await onChanged();
+    } catch { setError('削除に失敗しました'); } finally { setSaving(false); }
+  };
+
+  const cell = (r: PerfCheck) => (r === 'ok' ? '' : r === 'mismatch' ? 'bg-red-50 text-red-700 font-medium' : 'bg-amber-50 text-amber-700 font-medium');
+
+  // Esc で閉じる (削除確認中は確認ダイアログ側を優先)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !confirmDelete && !saving) onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose, confirmDelete, saving]);
+
+  const inputCls = 'w-full text-xs border border-neutral-300 rounded-md px-2 py-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
+
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-labelledby="perf-dialog-title" className="bg-white rounded-xl shadow-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-5 space-y-5" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-start gap-2">
+          <div className="min-w-0">
+            <h3 id="perf-dialog-title" className="font-semibold text-sm text-neutral-800 truncate">{item.cmdb}</h3>
+            <p className="text-xs text-neutral-400 truncate">{item.readonly[PERF_COL.month]}　{item.readonly[PERF_COL.system]}</p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="閉じる" className="ml-auto p-1 text-neutral-400 hover:text-neutral-700 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"><X size={16} /></button>
+        </div>
+        {error && <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-2 text-red-600 text-xs flex items-center gap-1.5"><AlertCircle size={14} aria-hidden />{error}</div>}
+
+        <section className="space-y-1.5">
+          <h4 className="text-xs font-semibold text-neutral-600">整合性（実績表 ↔ 進捗管理）</h4>
+          <table className="w-full text-xs border border-neutral-200">
+            <thead><tr className="bg-neutral-50 text-neutral-500"><th scope="col" className="py-1.5 px-2 text-left font-medium">項目</th><th className="py-1.5 px-2 text-right font-medium">実績表</th><th className="py-1.5 px-2 text-right font-medium">進捗管理（合計）</th><th className="py-1.5 px-2 text-left font-medium">判定</th></tr></thead>
+            <tbody>
+              {checks.map((c) => (
+                <tr key={c.perfKey} className="border-t border-neutral-100">
+                  <td className="py-1.5 px-2">{c.label} ↔ {c.caseLabel}</td>
+                  <td className={`py-1.5 px-2 text-right tabular-nums ${cell(c.result)}`}>{c.perfValue || '（空）'}</td>
+                  <td className={`py-1.5 px-2 text-right tabular-nums ${cell(c.result)}`}>{c.caseValue || '（空）'}</td>
+                  <td className="py-1.5 px-2"><PerfCheckBadge results={[c.result]} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {related.length > 1 && (
+            <ul className="text-[11px] text-neutral-500 space-y-0.5">
+              {related.map((c) => <li key={c.id}>・{c.projectName}：日本側case数 {c.japanCaseCount || '（空）'} ／ 日本側NG数 {c.japanBugCount || '（空）'}</li>)}
+            </ul>
+          )}
+        </section>
+
+        <section className="space-y-1.5">
+          <h4 className="text-xs font-semibold text-neutral-600">編集</h4>
+          <div className="grid grid-cols-2 gap-2">
+            {PERF_EDIT_FIELDS.map((f) => (
+              <div key={f.key} className={f.integer ? '' : 'col-span-2'}>
+                <label htmlFor={`perf-${f.key}`} className="block text-xs text-neutral-500 mb-0.5">{f.label}{f.key === 'cmdb' && <span className="text-red-500 ml-0.5">*</span>}{f.integer && <span className="text-neutral-400 ml-1">（0以上の整数）</span>}</label>
+                {f.key === 'comment' || f.key === 'confirmResult'
+                  ? <textarea id={`perf-${f.key}`} value={form[f.key]} onChange={(e) => setForm((p) => ({ ...p, [f.key]: e.target.value }))} rows={2} className={inputCls} />
+                  : <input id={`perf-${f.key}`} value={form[f.key]} inputMode={f.integer ? 'numeric' : undefined} onChange={(e) => setForm((p) => ({ ...p, [f.key]: e.target.value }))} className={`${inputCls} ${f.integer ? 'tabular-nums' : ''}`} />}
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="space-y-1.5">
+          <h4 className="text-xs font-semibold text-neutral-600">参照（進捗管理から自動計算）</h4>
+          <p className="text-xs">関連案件：{related.length > 0 ? related.map((c) => c.projectName).join(' ／ ') : '（なし）'}</p>
+          <dl className="grid grid-cols-3 gap-x-4 gap-y-1 text-xs">
+            {Object.entries(item.readonly).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => (
+              <div key={k} className="flex gap-1 min-w-0"><dt className="text-neutral-500 shrink-0">{k}：</dt><dd className="truncate">{v}</dd></div>
+            ))}
+          </dl>
+        </section>
+
+        <div className="flex justify-end gap-2 pt-3 border-t border-neutral-100">
+          <button type="button" onClick={() => setConfirmDelete(true)} disabled={saving} className="mr-auto inline-flex items-center gap-1 px-3 py-1.5 text-xs text-red-600 border border-red-200 rounded-lg hover:bg-red-50 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400"><Trash2 size={12} aria-hidden />削除</button>
+          <button type="button" onClick={onClose} disabled={saving} className="px-3 py-1.5 text-xs text-neutral-600 border border-neutral-300 rounded-lg hover:bg-neutral-50 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">閉じる</button>
+          <button type="button" onClick={save} disabled={saving} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1">{saving ? <Loader2 size={12} className="animate-spin" aria-hidden /> : <Save size={12} aria-hidden />}{saving ? '保存中...' : '保存'}</button>
+        </div>
+      </div>
+      {confirmDelete && <div onClick={(e) => e.stopPropagation()}><ConfirmDialog message="この実績行を削除（アーカイブ）しますか？関連する子案件は削除されません。" onConfirm={remove} onCancel={() => setConfirmDelete(false)} /></div>}
+    </div>
+  );
+}
+
 // ── Part 5: AI Stats Page ──
 
 interface AiReviewDimension { name: string; weight: string; score: number }
@@ -1337,9 +1751,8 @@ function StatsLanding({ onSelect }: { onSelect: (id: SectionId) => void }) {
       {SECTIONS.map((s) => (
         <button
           key={s.id}
-          onClick={() => s.id !== 'performance' && onSelect(s.id)}
-          disabled={s.id === 'performance'}
-          className={`text-left bg-white border-2 ${s.color} rounded-xl p-4 shadow-sm transition-all ${s.id === 'performance' ? 'opacity-50 cursor-not-allowed' : 'hover:shadow-md cursor-pointer'}`}
+          onClick={() => onSelect(s.id)}
+          className={`text-left bg-white border-2 ${s.color} rounded-xl p-4 shadow-sm transition-all hover:shadow-md cursor-pointer`}
         >
           <div className="flex items-center gap-3 mb-2">
             {s.icon}
@@ -1347,10 +1760,9 @@ function StatsLanding({ onSelect }: { onSelect: (id: SectionId) => void }) {
               <h3 className="font-semibold text-sm">{s.title}</h3>
               <p className="text-xs text-neutral-500">{s.description}</p>
             </div>
-            {s.id !== 'performance' && <ChevronRight size={16} className="ml-auto text-neutral-400" />}
+            <ChevronRight size={16} className="ml-auto text-neutral-400" />
           </div>
           {statsMap[s.id]}
-          {s.id === 'performance' && <p className="text-xs text-neutral-400 mt-2 italic">Coming soon</p>}
         </button>
       ))}
     </div>
@@ -1393,6 +1805,8 @@ export default function DataStatsPanel({ onBack }: { onBack: () => void }) {
         <StatsLanding onSelect={goSection} />
       ) : activeSection === 'needs' ? (
         <NeedsListPage />
+      ) : activeSection === 'performance' ? (
+        <PerformancePage />
       ) : activeSection === 'checklist' ? (
         <ChecklistPage />
       ) : activeSection === 'ai' ? (

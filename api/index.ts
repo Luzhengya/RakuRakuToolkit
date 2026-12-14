@@ -3637,7 +3637,21 @@ app.post("/api/case-management/create", async (req, res) => {
     );
 
     invalidateProgressCache();
-    return res.json({ id: created.id, projectName });
+
+    // 実績表 (NOTION_PERFORMANCE_DATABASE_ID) にも対応する実績行を追加する。
+    // 失敗しても子案件の作成は戻さない。漏れた分は実績データ統計の「未関連の子案件」から追加できる。
+    let achievementCreated: boolean | null = null;
+    const performanceDbId = process.env.NOTION_PERFORMANCE_DATABASE_ID;
+    if (performanceDbId) {
+      try {
+        await createPerformanceRow(performanceDbId, created.id, projectName);
+        achievementCreated = true;
+      } catch (e) {
+        console.error("Case management create: performance row failed:", e);
+        achievementCreated = false;
+      }
+    }
+    return res.json({ id: created.id, projectName, achievementCreated });
   } catch (error) {
     console.error("Case management create error:", error);
     return res.status(500).json({ error: "Failed to create case" });
@@ -3742,7 +3756,19 @@ app.delete("/api/case-management/:id", async (req, res) => {
       notion!.pages.update({ page_id: req.params.id, archived: true }),
     );
     invalidateProgressCache();
-    return res.json({ ok: true });
+
+    // 関連付いた実績行 (NOTION_PERFORMANCE_DATABASE_ID) もアーカイブする。失敗しても案件の削除は戻さない
+    let achievementArchiveFailed = false;
+    const performanceDbId = process.env.NOTION_PERFORMANCE_DATABASE_ID;
+    if (performanceDbId) {
+      try {
+        await archivePerformanceRowsByCase(performanceDbId, req.params.id);
+      } catch (e) {
+        console.error("Case management delete: performance archive failed:", e);
+        achievementArchiveFailed = true;
+      }
+    }
+    return res.json({ ok: true, achievementArchiveFailed });
   } catch (error) {
     console.error("Case management delete error:", error);
     return res.status(500).json({ error: "Failed to archive case" });
@@ -4615,6 +4641,244 @@ app.get("/api/stats/ai-reviews/:id/html", async (req, res) => {
   } catch (error) {
     console.error("Stats AI review HTML error:", error);
     return res.status(500).json({ error: "Failed to load review HTML" });
+  }
+});
+
+// ── データ統計 > 実績データ統計（NOTION_PERFORMANCE_DATABASE_ID。関連案件で進捗DBの子案件と関連付け） ──
+// 旧実績表 (NOTION_ACHIEVEMENT_DATABASE_ID) とは別の DB。旧表を使う処理には触れない。
+// 公式列は進捗DBから値を引くため表示のみ。画面から書き込むのは PERFORMANCE_EDITABLE_FIELDS だけ。
+const PERFORMANCE_TITLE_FIELD = "CMDB";
+const PERFORMANCE_RELATION_FIELD = "関連案件";
+const PERFORMANCE_MY_ASSIGNEE_KEY = "ACHIEVEMENT_MY_ASSIGNEE"; // test_attribute の key
+const PERFORMANCE_EDITABLE_FIELDS: Record<string, { name: string; integer: boolean }> = {
+  cmdb: { name: PERFORMANCE_TITLE_FIELD, integer: false },
+  comment: { name: "コメント", integer: false },
+  confirmResult: { name: "確認結果", integer: false },
+  stepCount: { name: "修正ステップ数", integer: true },
+  japanTestCount: { name: "日本実施テスト件数", integer: true },
+  japanNgCount: { name: "日本実施テストNG件数", integer: true },
+};
+
+let performanceDataSourceId: { databaseId: string; id: string } | null = null;
+
+async function resolvePerformanceDataSource(databaseId: string): Promise<string> {
+  if (performanceDataSourceId?.databaseId === databaseId) return performanceDataSourceId.id;
+  const db: any = await withNotionRetry("databases.retrieve", () =>
+    notion!.databases.retrieve({ database_id: databaseId }),
+  );
+  const id = db?.data_sources?.[0]?.id as string | undefined;
+  if (!id) throw new Error("No data source found in NOTION_PERFORMANCE_DATABASE_ID");
+  performanceDataSourceId = { databaseId, id };
+  return id;
+}
+
+// 子案件1件に対応する実績行を作る。CMDB は暫定で子案件名を入れる。
+async function createPerformanceRow(databaseId: string, caseId: string, caseName: string): Promise<string> {
+  const dataSourceId = await resolvePerformanceDataSource(databaseId);
+  const created: any = await withNotionRetry("pages.create (performance)", () =>
+    notion!.pages.create({
+      parent: { type: "data_source_id", data_source_id: dataSourceId } as any,
+      properties: {
+        [PERFORMANCE_TITLE_FIELD]: { title: [{ type: "text", text: { content: caseName } }] },
+        [PERFORMANCE_RELATION_FIELD]: { relation: [{ id: caseId }] },
+      } as any,
+    } as any),
+  );
+  return created.id;
+}
+
+// 子案件を削除したときに、その案件に関連付いた実績行をアーカイブする。
+async function archivePerformanceRowsByCase(databaseId: string, caseId: string): Promise<number> {
+  const dataSourceId = await resolvePerformanceDataSource(databaseId);
+  const response: any = await withNotionRetry("dataSources.query (performance by case)", () =>
+    notion!.dataSources.query({
+      data_source_id: dataSourceId,
+      filter: { property: PERFORMANCE_RELATION_FIELD, relation: { contains: caseId } } as any,
+      page_size: 100,
+    }),
+  );
+  const pages: any[] = response?.results ?? [];
+  for (const page of pages) {
+    await withNotionRetry("pages.update (archive performance)", () =>
+      notion!.pages.update({ page_id: page.id, archived: true }),
+    );
+  }
+  return pages.length;
+}
+
+// GET /api/stats/performance — 実績行・関連案件の値・実績行の無い子案件を返す。
+// 整合性判定と「自分担当を除外」の絞り込みは画面側で行う (データは書き換えない)。
+app.get("/api/stats/performance", async (req, res) => {
+  const databaseId = process.env.NOTION_PERFORMANCE_DATABASE_ID;
+  const progressDbId = process.env.NOTION_PROGRESS_DATABASE_ID;
+  if (!notion || !databaseId || !progressDbId) {
+    return res.status(503).json({ error: "Performance database not configured" });
+  }
+  try {
+    const forceRefresh = req.query.refresh === "true";
+    const dataSourceId = await resolvePerformanceDataSource(databaseId);
+    const [pages, progressItems] = await Promise.all([
+      (async () => {
+        const all: any[] = [];
+        let cursor: string | undefined;
+        do {
+          const c = cursor;
+          const r: any = await withNotionRetry("dataSources.query (performance)", () =>
+            notion!.dataSources.query({ data_source_id: dataSourceId, start_cursor: c, page_size: 100 }),
+          );
+          all.push(...(r.results ?? []));
+          cursor = r.has_more ? r.next_cursor ?? undefined : undefined;
+        } while (cursor);
+        return all;
+      })(),
+      queryAllProgressItems(progressDbId, forceRefresh),
+    ]);
+
+    const editableNames = new Set(Object.values(PERFORMANCE_EDITABLE_FIELDS).map((f) => f.name));
+    const linkedCaseIds = new Set<string>();
+    const items = pages.map((page: any) => {
+      const p = page.properties ?? {};
+      const editable: Record<string, string> = {};
+      for (const [key, f] of Object.entries(PERFORMANCE_EDITABLE_FIELDS)) {
+        editable[key] = propertyToPlainText(p[f.name]);
+      }
+      // 公式列など表示専用の値 (列名 → 文字列)
+      const readonly: Record<string, string> = {};
+      for (const [name, prop] of Object.entries<any>(p)) {
+        if (editableNames.has(name) || name === PERFORMANCE_RELATION_FIELD) continue;
+        if (prop?.type === "formula" || prop?.type === "number") readonly[name] = propertyToPlainText(prop);
+      }
+      const caseIds = extractRelationIds(p[PERFORMANCE_RELATION_FIELD]);
+      caseIds.forEach((id) => linkedCaseIds.add(id));
+      return { id: page.id, ...editable, readonly, caseIds };
+    });
+
+    // 関連案件の値 (整合性・担当者判定用)
+    const byId = new Map(progressItems.map((it) => [it.id, it]));
+    const toCase = (it: ProgressItem) => ({
+      id: it.id,
+      month: it.month,
+      system: it.system,
+      projectName: it.projectName,
+      assignee: it.assignee,
+      status: it.status,
+      japanCaseCount: it.japanCaseCount,
+      japanBugCount: it.japanBugCount,
+    });
+    const cases: Record<string, ReturnType<typeof toCase>> = {};
+    for (const item of items) {
+      for (const id of item.caseIds) {
+        const c = byId.get(id);
+        if (c) cases[id] = toCase(c);
+      }
+    }
+
+    // 子案件 = 親案件から子案件として参照され、自身は子を持たない行 (resolveLeafCases と同じ考え方)
+    const childIds = new Set(progressItems.flatMap((it) => it.childProjectIds));
+    const unlinked = progressItems
+      .filter((it) => childIds.has(it.id) && it.childProjectIds.length === 0 && !linkedCaseIds.has(it.id))
+      .map(toCase);
+
+    // 「自分担当の案件を除外」の担当者は test_attribute の ACHIEVEMENT_MY_ASSIGNEE 行。取れなければ除外を無効にする
+    let myAssignee = "";
+    const configDbId = process.env.NOTION_ENV_VERSION_DATABASE_ID;
+    if (configDbId) {
+      try {
+        myAssignee = (await queryConfigTable(configDbId))[PERFORMANCE_MY_ASSIGNEE_KEY]?.value ?? "";
+      } catch (e) {
+        console.error("Stats performance: config read failed:", e);
+      }
+    }
+    return res.json({ items, cases, unlinked, myAssignee });
+  } catch (error) {
+    console.error("Stats performance error:", error);
+    return res.status(500).json({ error: "Failed to load performance data" });
+  }
+});
+
+// POST /api/stats/performance — 実績行の無い子案件に実績行を追加 (body: { caseIds: string[] })
+app.post("/api/stats/performance", async (req, res) => {
+  const databaseId = process.env.NOTION_PERFORMANCE_DATABASE_ID;
+  const progressDbId = process.env.NOTION_PROGRESS_DATABASE_ID;
+  if (!notion || !databaseId || !progressDbId) {
+    return res.status(503).json({ error: "Performance database not configured" });
+  }
+  const caseIds: unknown = req.body?.caseIds;
+  if (!Array.isArray(caseIds) || caseIds.length === 0 || !caseIds.every((id) => typeof id === "string" && id)) {
+    return res.status(400).json({ error: "caseIds is required" });
+  }
+  try {
+    const progressItems = await queryAllProgressItems(progressDbId);
+    const byId = new Map(progressItems.map((it) => [it.id, it]));
+    const created: string[] = [];
+    const failed: string[] = [];
+    // Notion のレート制限を避けるため 1件ずつ作成する
+    for (const caseId of caseIds as string[]) {
+      const c = byId.get(caseId);
+      if (!c) { failed.push(caseId); continue; }
+      try {
+        created.push(await createPerformanceRow(databaseId, caseId, c.projectName));
+      } catch (e) {
+        console.error("Stats performance create failed:", caseId, e);
+        failed.push(caseId);
+      }
+    }
+    return res.json({ created: created.length, failed });
+  } catch (error) {
+    console.error("Stats performance create error:", error);
+    return res.status(500).json({ error: "Failed to create performance rows" });
+  }
+});
+
+// POST /api/stats/performance/:id/update — 編集可能列だけを更新 (body のキーは PERFORMANCE_EDITABLE_FIELDS)
+app.post("/api/stats/performance/:id/update", async (req, res) => {
+  if (!notion || !process.env.NOTION_PERFORMANCE_DATABASE_ID) {
+    return res.status(503).json({ error: "Performance database not configured" });
+  }
+  const properties: Record<string, any> = {};
+  for (const [key, f] of Object.entries(PERFORMANCE_EDITABLE_FIELDS)) {
+    const raw = req.body?.[key];
+    if (raw === undefined || raw === null) continue;
+    const v = String(raw).trim();
+    if (f.integer) {
+      if (v !== "" && !/^\d+$/.test(v)) {
+        return res.status(400).json({ error: `${f.name} は0以上の整数で入力してください` });
+      }
+      properties[f.name] = { number: v === "" ? null : Number(v) };
+    } else if (f.name === PERFORMANCE_TITLE_FIELD) {
+      if (!v) return res.status(400).json({ error: `${f.name} は必須です` });
+      properties[f.name] = { title: [{ type: "text", text: { content: v } }] };
+    } else {
+      properties[f.name] = { rich_text: v ? [{ type: "text", text: { content: v } }] : [] };
+    }
+  }
+  if (Object.keys(properties).length === 0) {
+    return res.status(400).json({ error: "No editable fields" });
+  }
+  try {
+    await withNotionRetry("pages.update (performance)", () =>
+      notion!.pages.update({ page_id: req.params.id, properties }),
+    );
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error("Stats performance update error:", error);
+    return res.status(500).json({ error: "Failed to update performance row" });
+  }
+});
+
+// DELETE /api/stats/performance/:id — 実績行のみアーカイブ (子案件は触らない)
+app.delete("/api/stats/performance/:id", async (req, res) => {
+  if (!notion || !process.env.NOTION_PERFORMANCE_DATABASE_ID) {
+    return res.status(503).json({ error: "Performance database not configured" });
+  }
+  try {
+    await withNotionRetry("pages.update (archive performance)", () =>
+      notion!.pages.update({ page_id: req.params.id, archived: true }),
+    );
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error("Stats performance delete error:", error);
+    return res.status(500).json({ error: "Failed to delete performance row" });
   }
 });
 
