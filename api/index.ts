@@ -4966,6 +4966,21 @@ function normalizeRunMonth(raw: string, runDate: string): string {
   return m ? `${m[1]}-${m[2].padStart(2, "0")}` : "";
 }
 
+// プロジェクト行の下の子ページ「自動化ケース一覧」（scripts/playwright-cases/import_cases.mjs が作る）。無ければ null
+const PLAYWRIGHT_CASES_PAGE_TITLE = "自動化ケース一覧";
+async function findPlaywrightCasesPageId(projectPageId: string): Promise<string | null> {
+  let cursor: string | undefined;
+  do {
+    const r: any = await withNotionRetry("blocks.children.list", () =>
+      notion!.blocks.children.list({ block_id: projectPageId, start_cursor: cursor, page_size: 100 }),
+    );
+    const hit = r.results.find((b: any) => b.type === "child_page" && b.child_page?.title === PLAYWRIGHT_CASES_PAGE_TITLE);
+    if (hit) return hit.id;
+    cursor = r.has_more ? r.next_cursor : undefined;
+  } while (cursor);
+  return null;
+}
+
 // GET /api/quality/playwright — プロジェクト一覧＋実行実績（?refresh=1 でキャッシュを無視）
 app.get("/api/quality/playwright", async (req, res) => {
   const projectDbId = process.env.NOTION_PLAYWRIGHT_PROJECTS_DATABASE_ID;
@@ -4979,7 +4994,7 @@ app.get("/api/quality/playwright", async (req, res) => {
   try {
     const [projectPages, runPages] = await Promise.all([queryAllPages(projectDbId), queryAllPages(runDbId)]);
     const num = (p: any) => (typeof p?.number === "number" ? p.number : null) as number | null;
-    const projects = projectPages
+    const projectList = projectPages
       .map((page: any) => {
         const p = page.properties ?? {};
         return {
@@ -4998,6 +5013,10 @@ app.get("/api/quality/playwright", async (req, res) => {
       })
       .filter((pj) => pj.name)
       .sort((a, b) => a.name.localeCompare(b.name));
+    // ケース一覧（子ページ）があるプロジェクトだけカードから明細を開ける
+    const projects = await Promise.all(projectList.map(async (pj) => ({
+      ...pj, hasCases: (await findPlaywrightCasesPageId(pj.id)) != null,
+    })));
     const runs = runPages
       .map((page: any) => {
         const p = page.properties ?? {};
@@ -5029,6 +5048,43 @@ app.get("/api/quality/playwright", async (req, res) => {
   } catch (error) {
     console.error("Quality playwright error:", error);
     return res.status(500).json({ error: "Failed to load playwright data" });
+  }
+});
+
+// GET /api/quality/playwright/cases/:projectId — プロジェクトのケース一覧（自動化の有無）。
+// 子ページ「自動化ケース一覧」のコードブロックに分割保存した JSON をつなげて返す（?refresh=1 でキャッシュを無視）
+const playwrightCasesCache = new Map<string, { data: any; ts: number }>();
+app.get("/api/quality/playwright/cases/:projectId", async (req, res) => {
+  const projectDbId = process.env.NOTION_PLAYWRIGHT_PROJECTS_DATABASE_ID;
+  if (!notion || !projectDbId) return res.status(503).json({ error: "Playwright databases not configured" });
+  const projectId = String(req.params.projectId ?? "").trim();
+  const cached = playwrightCasesCache.get(projectId);
+  if (req.query.refresh !== "1" && cached && Date.now() - cached.ts < AI_REVIEWS_CACHE_TTL) return res.json(cached.data);
+  try {
+    // プロジェクト DB の行だけを対象にする（任意のページを読ませない）
+    const projectPages = await queryAllPages(projectDbId);
+    const project = projectPages.find((p: any) => p.id === projectId);
+    if (!project) return res.status(404).json({ error: "プロジェクトが見つかりません" });
+    const casesPageId = await findPlaywrightCasesPageId(projectId);
+    if (!casesPageId) return res.status(404).json({ error: "ケース一覧が登録されていません" });
+    let text = "";
+    let cursor: string | undefined;
+    do {
+      const r: any = await withNotionRetry("blocks.children.list", () =>
+        notion!.blocks.children.list({ block_id: casesPageId, start_cursor: cursor, page_size: 100 }),
+      );
+      for (const b of r.results) {
+        if (b.type === "code") text += (b.code?.rich_text ?? []).map((t: any) => t.plain_text ?? "").join("");
+      }
+      cursor = r.has_more ? r.next_cursor : undefined;
+    } while (cursor);
+    const parsed = JSON.parse(text);
+    const data = { project: propertyToPlainText(project.properties?.["プロジェクト"]), ...parsed };
+    playwrightCasesCache.set(projectId, { data, ts: Date.now() });
+    return res.json(data);
+  } catch (error) {
+    console.error("Quality playwright cases error:", error);
+    return res.status(500).json({ error: "ケース一覧の読み込みに失敗しました" });
   }
 });
 
@@ -7350,6 +7406,11 @@ app.post("/api/testcase/create", async (req, res) => {
   }
   if (!values["テスト内容"]?.trim()) return res.status(400).json({ error: "テスト内容を入力してください" });
   if (!values["予期結果"]?.trim()) return res.status(400).json({ error: "予期結果を入力してください" });
+  // カテゴリはテンプレートの一覧の値だけ受け付ける (空欄は可)
+  const category = (values["カテゴリ"] ?? "").trim();
+  if (category && !TC_IMPORT_LISTS["カテゴリ"].includes(category)) {
+    return res.status(400).json({ error: `カテゴリは一覧から選択してください: ${category}` });
+  }
   try {
     const target = await resolveTestcaseTarget(caseId);
     const state = await loadCmdbCaseState(target);

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { CheckCircle2, ExternalLink, Loader2 } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { CARD, CardHeader, ErrorAlert, ROW_FOCUS, TABLE_HEAD_ROW, clickableRowProps } from './shared/ui';
+import PlaywrightCaseList from './PlaywrightCaseList';
 
 interface Project {
   id: string;
@@ -16,6 +17,8 @@ interface Project {
   codeUrl: string;
   usageUrl: string;
   creationUrl: string;
+  /** ケース一覧（Notion の子ページ）があるか。あればカードから明細を開ける */
+  hasCases: boolean;
 }
 
 interface Run {
@@ -93,7 +96,7 @@ function StatCard({ label, value, sub, strong }: { label: string; value: string;
 
 function LinkButton({ label, url }: { label: string; url: string }) {
   return isUrl(url) ? (
-    <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-neutral-500 hover:text-neutral-900 hover:underline">
+    <a href={url} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()} className="inline-flex items-center gap-1 text-xs text-neutral-500 hover:text-neutral-900 hover:underline">
       {label}<ExternalLink size={11} />
     </a>
   ) : (
@@ -101,13 +104,17 @@ function LinkButton({ label, url }: { label: string; url: string }) {
   );
 }
 
-function ProjectCard({ p }: { p: Project }) {
+function ProjectCard({ p, onOpen }: { p: Project; onOpen?: () => void }) {
   const rate = p.total && p.done != null ? Math.min(p.done / p.total, 1) : null;
   return (
-    <div className={`${CARD} flex flex-col`}>
+    <div
+      className={`${CARD} flex flex-col ${onOpen ? `cursor-pointer hover:border-neutral-400 ${ROW_FOCUS}` : ''}`}
+      {...(onOpen ? { ...clickableRowProps(onOpen), title: 'クリックでケースごとの自動化状況を表示' } : {})}
+    >
       <div className="px-4 pt-4 flex items-center gap-2">
         <h3 className="text-sm font-bold text-neutral-800">{p.name}</h3>
         {p.stage && <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700">{p.stage}</span>}
+        {onOpen && <span className="ml-auto text-[11px] text-neutral-400">ケース一覧 ›</span>}
       </div>
       <div className="px-4 py-3 flex-1 space-y-3">
         {rate != null && (
@@ -151,6 +158,8 @@ export default function PlaywrightAutomation({ reloadKey }: { reloadKey: number 
   const [period, setPeriod] = useState<Period>('month');
   const [month, setMonth] = useState(CURRENT_MONTH);
   const [project, setProject] = useState(ALL);
+  // ケース一覧を開いているプロジェクト
+  const [caseProject, setCaseProject] = useState<Project | null>(null);
 
   useEffect(() => {
     setError(null);
@@ -186,6 +195,10 @@ export default function PlaywrightAutomation({ reloadKey }: { reloadKey: number 
     return error ? <ErrorAlert message={error} /> : (
       <div className="flex items-center justify-center py-20 text-neutral-400"><Loader2 size={20} className="animate-spin mr-2" />読み込み中...</div>
     );
+  }
+
+  if (caseProject) {
+    return <PlaywrightCaseList projectId={caseProject.id} projectName={caseProject.name} reloadKey={reloadKey} onBack={() => setCaseProject(null)} />;
   }
 
   const scopeLabel = `${period === 'all' ? '累計' : fmtMonth(month)}・${project}`;
@@ -236,7 +249,7 @@ export default function PlaywrightAutomation({ reloadKey }: { reloadKey: number 
 
       {/* プロジェクト */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {data.projects.map((p) => <ProjectCard key={p.id} p={p} />)}
+        {data.projects.map((p) => <ProjectCard key={p.id} p={p} onOpen={p.hasCases ? () => setCaseProject(p) : undefined} />)}
         {data.projects.length === 0 && <div className={`${CARD} p-6 text-center text-sm text-neutral-400 md:col-span-2`}>プロジェクトが登録されていません</div>}
       </div>
 
