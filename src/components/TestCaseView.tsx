@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Bug, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Columns3, Download, ExternalLink, Loader2, Plus, RefreshCw, X, Trash2, Pencil, Save, Upload } from 'lucide-react';
+import { AlertCircle, Bug, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Columns3, Download, ExternalLink, Loader2, Plus, RefreshCw, X, Trash2, Pencil, Save, Upload, Copy } from 'lucide-react';
 import { MultiSelect } from './TestCaseLibrary';
 import { ui } from './shared/uiClasses';
 import { useEscapeKey } from '../hooks/useEscapeKey';
@@ -8,6 +8,7 @@ import BugSummary from './BugSummary';
 import NewTestcaseDialog from './NewTestcaseDialog';
 import ImportTestcaseDialog from './ImportTestcaseDialog';
 import UcCheckGrid from './UcCheckGrid';
+import CategorySelect from './CategorySelect';
 import {
   HIGHLIGHT_FIELDS, LONG_TEXT_FIELDS, PRIMARY_FIELDS, RESULT_COLOR, RETEST_OPTIONS, SECONDARY_FIELDS,
   UC_CHECK_ITEMS, UC_EDITABLE_FIELDS, UC_HIGHLIGHT_FIELDS, UC_PRIMARY_FIELDS, UC_SECONDARY_FIELDS,
@@ -30,7 +31,7 @@ const LIST_COLUMNS = [
   '大分類',
   '中分類',
   '小分類',
-  '機能名',
+  'カテゴリ',
   'テスト内容',
   'テスト結果',
   '再テスト結果',
@@ -106,6 +107,8 @@ export default function TestCaseView({ onBack }: { onBack: () => void }) {
   const [exporting, setExporting] = useState(false);
   // ケース新規作成 (ライブラリに無いケースを1件追加)
   const [newOpen, setNewOpen] = useState(false);
+  // コピー作成のコピー元 (詳細ダイアログの「コピー作成」から)
+  const [copySource, setCopySource] = useState<TcRow | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   // ケース番号 → 移管済み BUG。BUG 表を引いて判定するので、BUG を削除すれば自動的に戻る
@@ -505,13 +508,15 @@ export default function TestCaseView({ onBack }: { onBack: () => void }) {
         </div>
       )}
 
-      {newOpen && (
+      {(newOpen || copySource) && (
         <NewTestcaseDialog
           initialSystem={system}
-          onClose={() => setNewOpen(false)}
+          source={copySource ?? undefined}
+          onClose={() => { setNewOpen(false); setCopySource(null); }}
           onCreated={(r) => {
+            setNotice(copySource ? `${r.caseNo}をコピー作成しました。` : `${r.caseNo}を新規作成しました。`);
             setNewOpen(false);
-            setNotice(`ケース ${r.caseNo} を ${r.system}${r.year} に作成しました`);
+            setCopySource(null);
             // 作成先の表を表示する。表示中と同じ表なら取り直す
             if (r.system === system && r.year === year) fetchList();
             else { setSystem(r.system); setYear(r.year); }
@@ -949,7 +954,18 @@ export default function TestCaseView({ onBack }: { onBack: () => void }) {
                         保存
                       </button>
                     </>
-                  ) : (
+                  ) : (<>
+                    {!uc && (
+                      <button
+                        type="button"
+                        onClick={() => { setCopySource(detail); setDetail(null); }}
+                        title="このケースの内容をコピーして新しいケースを作成"
+                        className={ui.btnSecondary}
+                      >
+                        <Copy size={14} />
+                        コピー作成
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={startEdit}
@@ -958,7 +974,7 @@ export default function TestCaseView({ onBack }: { onBack: () => void }) {
                       <Pencil size={14} />
                       編集
                     </button>
-                  )
+                  </>)
                 )}
                 <button
                   type="button"
@@ -1181,7 +1197,13 @@ export default function TestCaseView({ onBack }: { onBack: () => void }) {
                       <div key={f} className="px-3 py-2 flex items-start gap-3">
                         <p className="text-xs text-neutral-500 w-20 shrink-0 pt-0.5">{f}</p>
                         {canEdit ? (
-                          isLong ? (
+                          f === 'カテゴリ' ? (
+                            <CategorySelect
+                              value={draft[f] ?? ''}
+                              onChange={(v) => setDraft((p) => ({ ...p, [f]: v }))}
+                              className={`${ui.input} flex-1 min-w-0`}
+                            />
+                          ) : isLong ? (
                             <textarea
                               value={draft[f] ?? ''}
                               onChange={(e) => setDraft((p) => ({ ...p, [f]: e.target.value }))}

@@ -7350,6 +7350,11 @@ app.post("/api/testcase/create", async (req, res) => {
   }
   if (!values["テスト内容"]?.trim()) return res.status(400).json({ error: "テスト内容を入力してください" });
   if (!values["予期結果"]?.trim()) return res.status(400).json({ error: "予期結果を入力してください" });
+  // カテゴリはテンプレートの一覧の値だけ受け付ける (空欄は可)
+  const category = (values["カテゴリ"] ?? "").trim();
+  if (category && !TC_IMPORT_LISTS["カテゴリ"].includes(category)) {
+    return res.status(400).json({ error: `カテゴリは一覧から選択してください: ${category}` });
+  }
   try {
     const target = await resolveTestcaseTarget(caseId);
     const state = await loadCmdbCaseState(target);

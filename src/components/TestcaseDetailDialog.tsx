@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ChevronLeft, ChevronRight, X, Pencil, Save, Loader2, Check, AlertCircle } from 'lucide-react';
 import UcCheckGrid from './UcCheckGrid';
+import CategorySelect from './CategorySelect';
 import { ui } from './shared/uiClasses';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import {
@@ -108,6 +109,15 @@ export default function TestcaseDetailDialog({
           >
             {RETEST_OPTIONS.map((o) => <option key={o} value={o}>{o || '—'}</option>)}
           </select>
+        );
+      }
+      if (f === 'カテゴリ') {
+        return (
+          <CategorySelect
+            value={draft[f] ?? ''}
+            onChange={(v) => setDraft((p) => ({ ...p, [f]: v }))}
+            className={`${ui.input} w-full`}
+          />
         );
       }
       if (multiline) {

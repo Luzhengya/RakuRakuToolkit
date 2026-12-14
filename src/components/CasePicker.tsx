@@ -17,11 +17,13 @@ function monthKeyOf(value: string): string {
   return m ? `${m[1]}${m[2].padStart(2, '0')}` : '';
 }
 
-export default function CasePicker({ value, onChange, initialSystem = '' }: {
+export default function CasePicker({ value, onChange, initialSystem = '', initialCmdbNo = '' }: {
   value: string;
   onChange: (c: CaseCandidate | null) => void;
   /** 候補の初期絞り込み (システム名) */
   initialSystem?: string;
+  /** 初期選択する案件の CMDB番号 (コピー作成用)。該当が1件のときだけ選ぶ */
+  initialCmdbNo?: string;
 }) {
   const [candidates, setCandidates] = useState<CaseCandidate[]>([]);
   const [loading, setLoading] = useState(true);
@@ -42,11 +44,20 @@ export default function CasePicker({ value, onChange, initialSystem = '' }: {
         setCandidates(d.candidates ?? []);
         // 初期絞り込みのシステムが候補に無ければ絞り込まない
         if (initialSystem && !(d.candidates ?? []).some((c) => c.system === initialSystem)) setFSystem('');
+        // CMDB番号 が一致する案件が1件だけなら選んでおく (複数・0件は選ばず人に選んでもらう)
+        const cmdb = initialCmdbNo.trim();
+        const hits = cmdb ? (d.candidates ?? []).filter((c) => c.cmdbNo === cmdb) : [];
+        if (hits.length === 1) {
+          setFSystem(hits[0].system);
+          onChange(hits[0]);
+        }
       })
       .catch((e) => { if (alive) setError(e instanceof Error ? e.message : '取得に失敗しました'); })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [initialSystem]);
+    // onChange は初回の選択にだけ使う (再取得させないため依存に入れない)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialSystem, initialCmdbNo]);
 
   const systems = useMemo(() => Array.from(new Set(candidates.map((c) => c.system).filter(Boolean))).sort(), [candidates]);
   const months = useMemo(() => Array.from(new Set(candidates.map((c) => monthKeyOf(c.month)).filter(Boolean))).sort().reverse(), [candidates]);
