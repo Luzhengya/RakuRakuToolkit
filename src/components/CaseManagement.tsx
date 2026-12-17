@@ -111,17 +111,37 @@ const PROGRESS_COLUMNS: { label: string; statuses: string[]; tint: string }[] = 
   { label: '追加テスト', statuses: ['追加テスト'], tint: 'bg-amber-50/60' },
   { label: '再テスト', statuses: ['再テスト'], tint: 'bg-amber-50/60' },
 ];
-// 状態 → 期限判定に使う予定日。ここに無い状態は期限判定しない
-const DEADLINE_FIELD_BY_STATUS: Record<string, 'tcDesignCompleteDate' | 'tcExecutionCompleteDate'> = {
-  '設計書作成中': 'tcDesignCompleteDate',
-  '実装実施中': 'tcExecutionCompleteDate',
-  '進行中': 'tcExecutionCompleteDate',
-  '遅延中': 'tcExecutionCompleteDate',
-};
+// 期限判定しない状態 (完了グループ以外)
+const DEADLINE_EXCLUDED_STATUSES = new Set([STOPPED_STATUS, '追加テスト', '再テスト']);
+type DeadlineField = 'tcDesignCompleteDate' | 'tcExecutionCompleteDate';
+
+/**
+ * 期限判定に使う予定日。状態ではなく日付で決める (未開始のまま予定日を過ぎた案件も拾うため)。
+ * 設計書 → 実施の順に、実績完了日が空の里程標の予定日を返す。実施完了済みなら null
+ */
+function pendingDeadline(c: ChildCase): { field: DeadlineField; due: string } | null {
+  const ymd = (v: string | undefined) => (v ?? '').trim().slice(0, 10);
+  if (ymd(c.actualExecutionCompleteDate)) return null;
+  if (ymd(c.tcDesignCompleteDate) && !ymd(c.actualDesignCompleteDate)) {
+    return { field: 'tcDesignCompleteDate', due: ymd(c.tcDesignCompleteDate) };
+  }
+  if (ymd(c.tcExecutionCompleteDate)) {
+    return { field: 'tcExecutionCompleteDate', due: ymd(c.tcExecutionCompleteDate) };
+  }
+  return null;
+}
 const DEADLINE_FIELD_LABEL: Record<string, string> = {
   tcDesignCompleteDate: 'TC設計書完了予定日',
   tcExecutionCompleteDate: 'TC実施完了予定日',
+  tcStartDate: 'TC開始予定日',
 };
+// 案件一覧の完了予定日列で、どちらの予定日かを示す略記 (開始予定日は列名で分かるため付けない)
+const DEADLINE_FIELD_SHORT: Record<string, string> = {
+  tcDesignCompleteDate: '設',
+  tcExecutionCompleteDate: '実',
+};
+// 開始遅れ: この状態のまま TC開始予定日を過ぎた案件 (実際開始日の有無は見ない。状態の更新漏れも拾うため)
+const NOT_STARTED_STATUSES = new Set([DEFAULT_STATUS, 'スケジュール確認中']);
 // 予定日の何日前から期限間近とするか
 const NEAR_DEADLINE_DAYS = 2;
 // 空なら未記入 (0 は記入済み)
@@ -139,7 +159,8 @@ const SUMMARY_MONTH_ALL = 'all';
 const UNASSIGNED_LABEL = '未決定';
 
 type SummaryCase = ChildCase & { parentName: string; parentSystem: string; parentMonth: string; monthKey: number; normStatus: string };
-type SummaryPopup = { title: string; ids: string[] };
+// dateField 指定時は案件一覧の「予定日」列にその予定日を出す (既定は期限判定の予定日)
+type SummaryPopup = { title: string; ids: string[]; dateField?: 'tcStartDate' };
 
 function parseMonthKey(p: { month: string; projectName: string }): number {
   const src = p.month || p.projectName;
@@ -885,6 +906,7 @@ export default function CaseManagement({ onBack, onNavigate }: { onBack: () => v
       {summaryPopup && (
         <SummaryCaseDialog
           title={summaryPopup.title}
+          dateField={summaryPopup.dateField}
           cases={summaryPopupCases}
           statusOptions={statusOptions}
           saving={saving}
@@ -1945,19 +1967,21 @@ function ReminderPanel({ cases, statusGroups, month, onOpen }: {
 
     const over: string[] = [];
     const near: string[] = [];
+    const lateStart: string[] = [];
     const unplanned: string[] = [];
     const noEstimate: string[] = [];
     const noActual: string[] = [];
     const noTestResult: string[] = [];
     for (const c of cases) {
       const s = c.normStatus;
-      const field = DEADLINE_FIELD_BY_STATUS[s];
-      const due = field ? (c[field] ?? '').slice(0, 10) : '';
+      const open = groupsReady && !complete.has(s) && s !== STOPPED_STATUS;
+      const due = open && !DEADLINE_EXCLUDED_STATUSES.has(s) ? pendingDeadline(c)?.due : undefined;
       if (due) {
         if (due < todayYmd) over.push(c.id);
         else if (due <= limitYmd) near.push(c.id);
       }
-      const open = groupsReady && !complete.has(s) && s !== STOPPED_STATUS;
+      const start = (c.tcStartDate ?? '').trim().slice(0, 10);
+      if (open && NOT_STARTED_STATUSES.has(s) && start && start < todayYmd) lateStart.push(c.id);
       if (open && (isBlank(c.tcStartDate) || isBlank(c.tcExecutionCompleteDate) || (s === DESIGN_STATUS && isBlank(c.tcDesignCompleteDate)))) {
         unplanned.push(c.id);
       }
@@ -1974,8 +1998,9 @@ function ReminderPanel({ cases, statusGroups, month, onOpen }: {
     }
     const monthLabel = summaryMonthLabel(month);
     return [
-      { label: '期限超過', title: '期限超過', ids: over, accent: 'red' as const, ready: true },
-      { label: '期限間近', title: '期限間近', ids: near, accent: 'amber' as const, ready: true },
+      { label: '期限超過', title: '期限超過', ids: over, accent: 'red' as const, ready: groupsReady },
+      { label: '期限間近', title: '期限間近', ids: near, accent: 'amber' as const, ready: groupsReady },
+      { label: '開始遅れ', title: '開始遅れ', ids: lateStart, accent: 'red' as const, ready: groupsReady, dateField: 'tcStartDate' as const },
       { label: '未計画', title: '未計画', ids: unplanned, accent: 'amber' as const, ready: groupsReady },
       { label: '見積未記入', title: '見積未記入', ids: noEstimate, accent: 'amber' as const, ready: groupsReady },
       { label: '実績未記入', title: `実績未記入（${monthLabel}）`, ids: noActual, accent: 'amber' as const, ready: true },
@@ -1986,12 +2011,12 @@ function ReminderPanel({ cases, statusGroups, month, onOpen }: {
   return (
     <div className="bg-white border border-neutral-200 rounded-xl shadow-sm p-4">
       <h3 className="text-sm font-bold text-neutral-800 mb-3">リマインド</h3>
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3">
         {alerts.map((a) => (
           <button
             key={a.label}
             disabled={!a.ready || a.ids.length === 0}
-            onClick={() => onOpen({ title: a.title, ids: a.ids })}
+            onClick={() => onOpen({ title: a.title, ids: a.ids, dateField: 'dateField' in a ? a.dateField : undefined })}
             aria-label={`${a.title} ${a.ready ? `${a.ids.length}件を表示` : '判定不可'}`}
             className={`text-left rounded-lg enabled:hover:ring-2 enabled:hover:ring-neutral-200 disabled:cursor-default ${FOCUS_RING}`}
           >
@@ -2142,8 +2167,9 @@ function ProgressMatrix({ mode, cases, month, onMonthChange, onOpen }: {
   );
 }
 
-function SummaryCaseDialog({ title, cases, statusOptions, saving, error, active, onStatusChange, onEdit, onClose }: {
+function SummaryCaseDialog({ title, dateField, cases, statusOptions, saving, error, active, onStatusChange, onEdit, onClose }: {
   title: string;
+  dateField?: SummaryPopup['dateField'];
   cases: SummaryCase[];
   statusOptions: string[];
   saving: boolean;
@@ -2198,14 +2224,18 @@ function SummaryCaseDialog({ title, cases, statusOptions, saving, error, active,
                 <th className="text-left px-3 py-2">親案件</th>
                 <th className="text-left px-3 py-2">状態</th>
                 <th className="text-left px-3 py-2">担当者</th>
-                <th className="text-left px-3 py-2">予定日</th>
+                <th className="text-left px-3 py-2 whitespace-nowrap" title={dateField ? DEADLINE_FIELD_LABEL[dateField] : '設＝TC設計書完了予定日／実＝TC実施完了予定日'}>
+                  {dateField ? '開始予定日' : '完了予定日（設/実）'}
+                </th>
                 <th className="px-3 py-2 w-10"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-50">
               {cases.map((c) => {
-                const field = DEADLINE_FIELD_BY_STATUS[c.normStatus];
-                const due = field ? (c[field] ?? '').slice(0, 10) : '';
+                const fixedDate = dateField ? (c[dateField] ?? '').trim().slice(0, 10) : '';
+                const deadline = dateField
+                  ? (fixedDate ? { field: dateField, due: fixedDate } : null)
+                  : pendingDeadline(c);
                 return (
                   <tr key={c.id} className="hover:bg-neutral-50/50">
                     <td className="px-4 py-2 font-medium text-neutral-800 w-full max-w-0">
@@ -2241,7 +2271,12 @@ function SummaryCaseDialog({ title, cases, statusOptions, saving, error, active,
                       {c.assignee ? c.assignee.split(',').map((s) => s.trim().split('@')[0]).join(', ') : '-'}
                     </td>
                     <td className="px-3 py-2 text-neutral-600 whitespace-nowrap">
-                      {field ? <span title={DEADLINE_FIELD_LABEL[field]}>{due || '未設定'}</span> : '-'}
+                      {deadline ? (
+                        <span title={DEADLINE_FIELD_LABEL[deadline.field]}>
+                          {DEADLINE_FIELD_SHORT[deadline.field] && <span className="text-xs text-neutral-400 mr-1">{DEADLINE_FIELD_SHORT[deadline.field]}</span>}
+                          {deadline.due}
+                        </span>
+                      ) : '-'}
                     </td>
                     <td className="px-3 py-2 text-right">
                       <button
