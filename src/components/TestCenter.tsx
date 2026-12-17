@@ -37,6 +37,7 @@ import CaseBugList from './CaseBugList';
 import CaseSchedule from './CaseSchedule';
 import CaseEffort from './CaseEffort';
 import CaseTestcases from './CaseTestcases';
+import { classifyReminders, REMINDER_DEFS, type ReminderKey } from '../utils/caseReminders';
 import { fetchBugChildrenMap, inlineChildImages } from './bugListPdf';
 import {
   BarChart,
@@ -85,6 +86,10 @@ type ProgressItem = {
   implementationEstimate: string;
   executionEstimate: string;
   reviewEstimate: string;
+  designActual: string;
+  implActual: string;
+  execActual: string;
+  reviewActual: string;
   verificationDate: string;
 };
 
@@ -139,7 +144,8 @@ function saveOverviewCache(cache: OverviewCache) {
 }
 
 const AREA_CACHE_KEY_PREFIX = 'testcenter:area:';
-const AREA_CACHE_KEY_SUFFIX = ':v1';
+// v2: 工数実績4項目 (designActual 等) を追加。v1 のキャッシュには無いため読まない
+const AREA_CACHE_KEY_SUFFIX = ':v2';
 
 type AreaCache = {
   items: ProgressItem[];
@@ -1824,6 +1830,26 @@ export default function TestCenter({ onBack }: TestCenterProps) {
     return monthGroups.find((group) => group.month === currentMonth)?.items ?? [];
   }, [activeMonthTab, items, monthGroups, targetMonthKeySet]);
 
+  // 詳細画面のリマインド (選択中の月の案件が対象)。完了判定は Notion「状態」の Complete グループ
+  const [completeStatuses, setCompleteStatuses] = useState<Set<string>>(new Set());
+  const [detailReminder, setDetailReminder] = useState<ReminderKey | null>(null);
+  useEffect(() => {
+    fetchReportCompleteStatuses().then(setCompleteStatuses);
+  }, []);
+  useEffect(() => {
+    setDetailReminder(null);
+  }, [selectedAreaId, activeMonthTab]);
+  const detailReminders = useMemo(() => {
+    const d = new Date();
+    const todayYmd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    return classifyReminders(currentItems, completeStatuses, todayYmd);
+  }, [currentItems, completeStatuses]);
+  const detailItems = useMemo(() => {
+    if (!detailReminder) return currentItems;
+    const ids = new Set(detailReminders[detailReminder]);
+    return currentItems.filter((i) => ids.has(i.id));
+  }, [currentItems, detailReminder, detailReminders]);
+
   useEffect(() => {
     if (currentItems.length === 0) return;
     setCheckedMap((prev) => {
@@ -2783,7 +2809,31 @@ export default function TestCenter({ onBack }: TestCenterProps) {
                     })
                   )}
                 </div>
-              ) : areaDetailView === 'summary' ? (
+              ) : areaDetailView === 'summary' ? (<>
+                <div className="bg-white border border-neutral-200 rounded-xl p-4">
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-center">
+                    <div>
+                      <p className="text-[11px] text-neutral-400 font-medium">案件数</p>
+                      <p className="text-xl font-bold text-neutral-900">{currentItems.length}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-neutral-400 font-medium">テストケース数</p>
+                      <p className="text-xl font-bold text-teal-600">{currentItems.reduce((s, i) => s + (parseFloat(i.testTotalCount) || 0), 0)}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-neutral-400 font-medium">NG総件数</p>
+                      <p className="text-xl font-bold text-red-600">{currentItems.reduce((s, i) => s + (parseFloat(i.bugCount) || 0) + (parseFloat(i.unexpectedNgCount) || 0), 0)}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-neutral-400 font-medium">工数合計（見積/実績）</p>
+                      <p className="text-xl font-bold text-neutral-900">
+                        {currentItems.reduce((s, i) => s + (parseFloat(i.estimateTotal) || 0), 0).toFixed(1)}
+                        <span className="text-neutral-300 mx-0.5">/</span>
+                        {currentItems.reduce((s, i) => s + (parseFloat(i.actualTotal) || 0), 0).toFixed(1)}
+                      </p>
+                    </div>
+                  </div>
+                </div>
                 <div className="bg-white border border-neutral-200 rounded-xl overflow-hidden">
                   <div className="overflow-x-auto">
                     <table className="w-full text-sm">
@@ -2849,32 +2899,33 @@ export default function TestCenter({ onBack }: TestCenterProps) {
                     </table>
                   </div>
                 </div>
-              ) : (<>
+              </>) : (<>
                 <div className="bg-white border border-neutral-200 rounded-xl p-4">
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-center">
-                    <div>
-                      <p className="text-[11px] text-neutral-400 font-medium">案件数</p>
-                      <p className="text-xl font-bold text-neutral-900">{currentItems.length}</p>
-                    </div>
-                    <div>
-                      <p className="text-[11px] text-neutral-400 font-medium">テストケース数</p>
-                      <p className="text-xl font-bold text-teal-600">{currentItems.reduce((s, i) => s + (parseFloat(i.testTotalCount) || 0), 0)}</p>
-                    </div>
-                    <div>
-                      <p className="text-[11px] text-neutral-400 font-medium">NG総件数</p>
-                      <p className="text-xl font-bold text-red-600">{currentItems.reduce((s, i) => s + (parseFloat(i.bugCount) || 0) + (parseFloat(i.unexpectedNgCount) || 0), 0)}</p>
-                    </div>
-                    <div>
-                      <p className="text-[11px] text-neutral-400 font-medium">工数合計（見積/実績）</p>
-                      <p className="text-xl font-bold text-neutral-900">
-                        {currentItems.reduce((s, i) => s + (parseFloat(i.estimateTotal) || 0), 0).toFixed(1)}
-                        <span className="text-neutral-300 mx-0.5">/</span>
-                        {currentItems.reduce((s, i) => s + (parseFloat(i.actualTotal) || 0), 0).toFixed(1)}
-                      </p>
-                    </div>
+                  <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3">
+                    {REMINDER_DEFS.map((def) => {
+                      const count = detailReminders[def.key].length;
+                      const active = detailReminder === def.key;
+                      const valueCls = count === 0 ? 'text-neutral-300' : def.accent === 'red' ? 'text-red-600' : 'text-amber-600';
+                      return (
+                        <button
+                          key={def.key}
+                          type="button"
+                          disabled={count === 0 && !active}
+                          onClick={() => setDetailReminder(active ? null : def.key)}
+                          aria-pressed={active}
+                          aria-label={`${def.label} ${count}件で絞り込み`}
+                          className={`rounded-lg border px-3 py-2 text-left transition-colors disabled:cursor-default ${
+                            active ? 'border-neutral-900 bg-neutral-50 ring-1 ring-neutral-900' : 'border-neutral-200 enabled:hover:bg-neutral-50'
+                          }`}
+                        >
+                          <p className="text-[11px] text-neutral-400 font-medium">{def.label}</p>
+                          <p className={`text-xl font-bold ${valueCls}`}>{count}</p>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
-                {currentItems.map((item) => {
+                {detailItems.map((item) => {
                   const isExpanded = !!expandedInputsMap[item.id];
                   const draft = getResultDraft(item);
                   const inputCls = 'w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm text-neutral-700 focus:border-neutral-500 focus:outline-none';

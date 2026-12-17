@@ -1173,6 +1173,10 @@ app.get("/api/test-center", async (req, res) => {
         implementationEstimate,
         executionEstimate,
         reviewEstimate,
+        designActual,
+        implActual,
+        execActual,
+        reviewActual,
         verificationDate,
       }) => ({
         id,
@@ -1199,6 +1203,11 @@ app.get("/api/test-center", async (req, res) => {
         implementationEstimate,
         executionEstimate,
         reviewEstimate,
+        // 詳細画面のリマインド「実績未記入」の判定用
+        designActual,
+        implActual,
+        execActual,
+        reviewActual,
         // 一覧の「検証リリース予定日」列 (進捗DBの 検証日)
         verificationDate,
       }));
