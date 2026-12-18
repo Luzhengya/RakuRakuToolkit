@@ -144,6 +144,20 @@ const DEADLINE_FIELD_SHORT: Record<string, string> = {
 const NOT_STARTED_STATUSES = new Set([DEFAULT_STATUS, 'スケジュール確認中']);
 // 予定日の何日前から期限間近とするか
 const NEAR_DEADLINE_DAYS = 2;
+
+/**
+ * 期限超過／期限間近の判定 (リマインドと担当者ビューで共通)。
+ * complete は状態グループ「Complete」の状態。未取得 (空) のときは判定しない (全件が誤って対象になるため)
+ */
+function deadlineState(c: ChildCase, complete: Set<string>, todayYmd: string, limitYmd: string): 'over' | 'near' | null {
+  if (complete.size === 0) return null;
+  const s = (c.status ?? '').trim() || DEFAULT_STATUS;
+  if (complete.has(s) || DEADLINE_EXCLUDED_STATUSES.has(s)) return null;
+  const due = pendingDeadline(c)?.due;
+  if (!due) return null;
+  if (due < todayYmd) return 'over';
+  return due <= limitYmd ? 'near' : null;
+}
 // 空なら未記入 (0 は記入済み)
 const ESTIMATE_KEYS = ['designEstimate', 'implementationEstimate', 'executionEstimate', 'reviewEstimate'] as const;
 const ACTUAL_KEYS = ['designActual', 'implActual', 'execActual', 'reviewActual'] as const;
@@ -679,6 +693,7 @@ export default function CaseManagement({ onBack, onNavigate }: { onBack: () => v
                   <AssigneePanel
                     email={selectedAssignee}
                     cases={selectedAssigneeCases}
+                    statusGroups={statusGroups}
                     memberOptions={memberOptions}
                     noteCounts={noteCounts}
                     onNoteCountChange={reloadCounts}
@@ -1113,8 +1128,9 @@ function ChecklistPanel() {
   );
 }
 
-function AssigneePanel({ email, cases, memberOptions, noteCounts, onNoteCountChange, onNavigate, onEdit }: {
+function AssigneePanel({ email, cases, statusGroups, memberOptions, noteCounts, onNoteCountChange, onNavigate, onEdit }: {
   email: string;
+  statusGroups: Record<string, string[]>;
   cases: (ChildCase & { parentName: string; parentSystem: string; parentMonth: string })[];
   memberOptions: string[];
   noteCounts: Record<string, { qa: number; note: number; issue: number }>;
@@ -1216,23 +1232,18 @@ function AssigneePanel({ email, cases, memberOptions, noteCounts, onNoteCountCha
     return map;
   }, [filtered]);
 
+  // リマインドの「期限間近」と同じ判定 (状態グループ未取得の間は null = 判定不可)
   const nearDeadlineCount = useMemo(() => {
+    const complete = new Set(statusGroups[STATUS_GROUP_COMPLETE] ?? []);
+    if (complete.size === 0) return null;
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    let count = 0;
-    for (const c of filtered) {
-      if (c.status === '予定通り完了' || c.status === '遅延完了') continue;
-      const dateStr = c.tcExecutionCompleteDate;
-      if (!dateStr) continue;
-      const d = new Date(dateStr);
-      if (isNaN(d.getTime())) continue;
-      d.setHours(0, 0, 0, 0);
-      if (d <= tomorrow && d >= today) count++;
-    }
-    return count;
-  }, [filtered]);
+    const limit = new Date(today);
+    limit.setDate(limit.getDate() + NEAR_DEADLINE_DAYS);
+    const todayYmd = toYmd(today);
+    const limitYmd = toYmd(limit);
+    return filtered.filter((c) => deadlineState(c, complete, todayYmd, limitYmd) === 'near').length;
+  }, [filtered, statusGroups]);
 
   const totals = useMemo(() => {
     let estTotal = 0;
@@ -1273,7 +1284,7 @@ function AssigneePanel({ email, cases, memberOptions, noteCounts, onNoteCountCha
         </div>
         <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
           <StatCard label="担当案件数" value={filtered.length} />
-          <StatCard label="期限間近" value={nearDeadlineCount} accent={nearDeadlineCount > 0 ? 'amber' : undefined} />
+          <StatCard label="期限間近" value={nearDeadlineCount ?? '-'} accent={nearDeadlineCount ? 'amber' : undefined} />
           <StatCard label="工数（見積/実績）" value={`${totals.estTotal} / ${totals.actTotal}`} />
         </div>
         <div className="flex flex-wrap gap-1.5 mt-3">
@@ -1975,11 +1986,9 @@ function ReminderPanel({ cases, statusGroups, month, onOpen }: {
     for (const c of cases) {
       const s = c.normStatus;
       const open = groupsReady && !complete.has(s) && s !== STOPPED_STATUS;
-      const due = open && !DEADLINE_EXCLUDED_STATUSES.has(s) ? pendingDeadline(c)?.due : undefined;
-      if (due) {
-        if (due < todayYmd) over.push(c.id);
-        else if (due <= limitYmd) near.push(c.id);
-      }
+      const state = deadlineState(c, complete, todayYmd, limitYmd);
+      if (state === 'over') over.push(c.id);
+      else if (state === 'near') near.push(c.id);
       const start = (c.tcStartDate ?? '').trim().slice(0, 10);
       if (open && NOT_STARTED_STATUSES.has(s) && start && start < todayYmd) lateStart.push(c.id);
       if (open && (isBlank(c.tcStartDate) || isBlank(c.tcExecutionCompleteDate) || (s === DESIGN_STATUS && isBlank(c.tcDesignCompleteDate)))) {
