@@ -115,6 +115,58 @@ export function ruleHit(r: CaseLike, rule: Rule): boolean {
 
 export const entryToView = (t: EntryTab): ViewTab => ({ title: t.title, sections: [{ title: null, roots: t.roots }] });
 
+// 複数の図を1画面に縦に並べる。ノード id は図ごとに振られているため、図の番号を付けて一意にする
+export function mergeViews(tabs: ViewTab[]): ViewTab {
+  const prefix = (n: EntryNode, p: string): EntryNode => ({ ...n, id: p + n.id, kids: n.kids?.map((k) => prefix(k, p)) });
+  return {
+    title: '',
+    sections: tabs.flatMap((t, i) => t.sections.map((s) => ({
+      title: [t.title, s.title].filter(Boolean).join(' / ') || null,
+      roots: s.roots.map((r) => prefix(r, `t${i}-`)),
+    }))),
+  };
+}
+
+// ケースのあるノードと、そこまでの経路だけを残す。選択中のノードは解除できるように残す
+export function pruneView(tab: ViewTab, cases: Map<string, NodeCases<unknown>>, selected: Set<string>): ViewTab {
+  const prune = (nodes: EntryNode[]): EntryNode[] => nodes.flatMap((n) => {
+    const kids = prune(n.kids || []);
+    const c = cases.get(n.id);
+    return kids.length || c?.own.length || c?.com.length || selected.has(n.id) ? [{ ...n, kids }] : [];
+  });
+  return {
+    ...tab,
+    sections: tab.sections.map((s) => ({ ...s, roots: prune(s.roots) })).filter((s) => s.roots.length > 0),
+  };
+}
+
+// 大分類のラベル：末尾の【利墨】【RM】等を除いた名前でまとめる。並びはケースの多い順
+export type DaiTag = { label: string; values: string[] };
+export function daiTags(rows: CaseLike[]): DaiTag[] {
+  const m = new Map<string, { values: Set<string>; count: number }>();
+  for (const r of rows) {
+    const dai = val(r, '大');
+    if (!dai) continue;
+    const label = dai.replace(/【[^】]*】$/, '').trim() || dai;
+    if (!m.has(label)) m.set(label, { values: new Set(), count: 0 });
+    const t = m.get(label)!;
+    t.values.add(dai);
+    t.count++;
+  }
+  return [...m].sort((a, b) => b[1].count - a[1].count).map(([label, t]) => ({ label, values: [...t.values] }));
+}
+
+// 絞り込み (空配列＝すべて)。値は候補と同じく前後の空白を除いて比べる
+export const matchesFilter = (r: CaseLike, field: string, values: string[]) =>
+  values.length === 0 || values.includes((r[field] || '').trim());
+
+// 絞り込みの候補。中分類は選択中の大分類、小分類は選択中の大・中分類に属する値だけを出す
+const UPPER_FIELDS: Record<string, string[]> = { '中分類': ['大分類'], '小分類': ['大分類', '中分類'] };
+export function filterOptions(rows: CaseLike[], filters: Record<string, string[]>, field: string): string[] {
+  const src = rows.filter((r) => (UPPER_FIELDS[field] || []).every((f) => matchesFilter(r, f, filters[f])));
+  return Array.from(new Set(src.map((r) => (r[field] || '').trim()).filter(Boolean))).sort();
+}
+
 // 遷移図 (大分類×中分類 ノード) の木を表示用ツリーへ。色は中分類の名前とグループで決める
 export function graphToView(tab: FlowTab): ViewTab {
   const groupOf = new Map(tab.groups.flatMap((g) => g.nodes.map((n) => [n.id, g.title] as const)));

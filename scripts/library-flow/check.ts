@@ -6,7 +6,8 @@ import assert from 'assert';
 import { fileURLToPath } from 'url';
 import { LIBRARY_ENTRY_TREES, LIBRARY_FLOWS } from '../../src/data/libraryFlows';
 import {
-  buildTree, countByKey, entryToView, graphToView, nodeCases, nodeKey, pathIds, ruleHit, tabNodes,
+  buildTree, countByKey, daiTags, entryToView, filterOptions, graphToView, matchesFilter, mergeViews, nodeCases, nodeKey,
+  pathIds, pruneView, ruleHit, tabNodes,
   unassignedOf, unassignedRows, walkNodes, type TreeItem,
 } from '../../src/utils/libraryFlow';
 
@@ -112,6 +113,37 @@ for (const sys of Object.keys(LIBRARY_ENTRY_TREES)) {
       assert.equal(new Set(ids).size, ids.length, v.title);
     }
   });
+  test(`${sys}: 図をまとめても id が一意・未割当件数が変わらない`, () => {
+    const merged = mergeViews(views);
+    const ids: string[] = [];
+    walkNodes(merged.sections.flatMap((s) => s.roots), (x) => {
+      ids.push(x.id);
+      for (const k of x.kids || []) assert.ok(pathIds(k.id).includes(x.id), k.id);
+    });
+    assert.equal(new Set(ids).size, ids.length);
+    assert.equal(unassignedOf([merged], rows).length, unassignedOf(views, rows).length);
+  });
+  test(`${sys}: 大分類ラベルごとに、残したノードのケース＋未割当 = そのラベルのケース`, () => {
+    const merged = mergeViews(views);
+    const tags = daiTags(rows);
+    assert.equal(new Set(tags.flatMap((t) => t.values)).size, new Set(rows.map((r) => r['大分類'])).size);
+    let sum = 0;
+    for (const t of tags) {
+      const hit = rows.filter((r) => matchesFilter(r, '大分類', t.values)) as (Record<string, string> & { id: string })[];
+      sum += hit.length;
+      const cases = nodeCases(merged, hit);
+      const shown = new Set<string>();
+      walkNodes(pruneView(merged, cases, new Set()).sections.flatMap((s) => s.roots), (x) => {
+        const c = cases.get(x.id)!;
+        for (const r of [...c.own, ...c.com]) shown.add(r.id);
+        assert.ok(c.own.length + c.com.length > 0 || x.kids!.length > 0, x.id);
+      });
+      const un = unassignedOf([merged], hit).length;
+      assert.equal(shown.size + un, hit.length, t.label);
+      if (shown.size === 0) console.log(`  WARN 「${t.label}」はノードなし（未割当 ${un} 件）`);
+    }
+    assert.equal(sum, total);
+  });
   const md = `${TEMP}/entry_flow_${sys}.md`;
   if (fs.existsSync(md)) {
     test(`${sys}: 各ノードの件数が gen_flow.py の確認用 MD と一致`, () => {
@@ -165,6 +197,44 @@ test('nodeCases: 画面＝残り（子・機能ノードの分を除く）、共
   assert.deepEqual(c.get('n0.0')!.own.map((r) => r.id), ['a']);
   assert.deepEqual(c.get('n0.1')!.own.map((r) => r.id), ['b']);
   assert.deepEqual(c.get('n0.2')!.com.map((r) => r.id), ['c']);
+});
+test('daiTags: 末尾の【】を除いてまとめ、ケースの多い順。空の大分類は出さない', () => {
+  const rows = ['X（A社）【RM】', '共通【利墨】', ' 共通 ', '共通', ''].map((v) => ({ '大分類': v }));
+  assert.deepEqual(daiTags(rows), [
+    { label: '共通', values: ['共通【利墨】', '共通'] },
+    { label: 'X（A社）', values: ['X（A社）【RM】'] },
+  ]);
+  assert.deepEqual(daiTags([]), []);
+});
+test('filterOptions: 中分類は大分類、小分類は大・中分類に連動。前後空白は無視', () => {
+  const rows = [
+    { '大分類': 'A ', '中分類': 'a1', '小分類': 's1' },
+    { '大分類': 'A', '中分類': 'a2', '小分類': 's2' },
+    { '大分類': 'B', '中分類': 'b1', '小分類': 's3' },
+  ];
+  const f = (d: string[], c: string[] = []) => ({ '大分類': d, '中分類': c, '小分類': [] });
+  assert.deepEqual(filterOptions(rows, f([]), '中分類'), ['a1', 'a2', 'b1']);
+  assert.deepEqual(filterOptions(rows, f(['A']), '中分類'), ['a1', 'a2']);
+  assert.deepEqual(filterOptions(rows, f(['A']), '小分類'), ['s1', 's2']);
+  assert.deepEqual(filterOptions(rows, f(['A'], ['a2']), '小分類'), ['s2']);
+  assert.deepEqual(filterOptions(rows, f(['A']), '大分類'), ['A', 'B']);
+});
+test('pruneView: 0件のノードは隠し、経路と選択中のノードは残す', () => {
+  const own = (v: string) => [{ '中': v }];
+  const tab = entryToView({ title: 't', roots: [
+    { id: 'n0', label: 'p', tone: 'screen', kids: [
+      { id: 'n0.0', label: 'x', tone: 'screen', own: own('x') }, { id: 'n0.1', label: 'y', tone: 'screen', own: own('y') }] },
+    { id: 'n1', label: 'z', tone: 'screen', own: own('z') },
+  ] });
+  const ids = (sel: string[]) => {
+    const out: string[] = [];
+    const c = nodeCases(tab, [{ '中分類': 'x' }]);
+    walkNodes(pruneView(tab, c, new Set(sel)).sections.flatMap((s) => s.roots), (n) => out.push(n.id));
+    return out;
+  };
+  assert.deepEqual(ids([]), ['n0', 'n0.0']);
+  assert.deepEqual(ids(['n1']), ['n0', 'n0.0', 'n1']);
+  assert.equal(pruneView(tab, nodeCases(tab, []), new Set()).sections.length, 0);
 });
 test('pathIds: 祖先から自分まで', () => {
   assert.deepEqual(pathIds('n0.2.1'), ['n0', 'n0.2', 'n0.2.1']);

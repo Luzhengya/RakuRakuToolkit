@@ -12,7 +12,10 @@ import { ui } from './shared/uiClasses';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import LibraryFlow from './LibraryFlow';
 import { LIBRARY_ENTRY_TREES, LIBRARY_FLOWS } from '../data/libraryFlows';
-import { entryToView, graphToView, nodeCases, pathIds, unassignedOf, type ViewTab } from '../utils/libraryFlow';
+import {
+  daiTags, entryToView, filterOptions, graphToView, matchesFilter, mergeViews, nodeCases, pathIds, pruneView, unassignedOf,
+  type NodeCases, type ViewTab,
+} from '../utils/libraryFlow';
 
 const SYSTEM_DISPLAY_NAME: Record<string, string> = {
   wreport_admin_base: '海外調書管理システム',
@@ -24,10 +27,10 @@ type SystemInfo = { dbId: string; dbTitle: string; hasData: boolean };
 
 const LIST_COLUMNS = [
   'ケース番号', '大分類', '中分類', '小分類',
-  '機能名', 'テスト内容', '正常/異常', '優先級',
+  'カテゴリ', 'テスト内容', '正常/異常', '優先級',
 ] as const;
 
-const FILTER_FIELDS = ['機能名', '大分類', '中分類', '小分類', '正常/異常', '優先級'] as const;
+const FILTER_FIELDS = ['カテゴリ', '大分類', '中分類', '小分類', '正常/異常', '優先級'] as const;
 
 // 詳細ダイアログ：テスト内容の直下に分類、優先級/正常異常の直下に機能名/カテゴリを置く
 const PRIMARY_FIELDS = ['前提条件', 'ステップ', '予期結果', '備考'] as const;
@@ -163,12 +166,11 @@ function LibraryList({ system }: { system: string }) {
   const [copyOpen, setCopyOpen] = useState(false);
   // フロー表示 (画面遷移図のあるシステムのみ)。絞り込み・選択は一覧表示と共有する
   // 利用者システムは入口別ツリー、それ以外は画面遷移図をツリーにしたもの
-  const flowTabs = useMemo<ViewTab[] | undefined>(
-    () => LIBRARY_ENTRY_TREES[system]?.map(entryToView) ?? LIBRARY_FLOWS[system]?.map(graphToView),
-    [system],
-  );
+  const flowView = useMemo<ViewTab | undefined>(() => {
+    const tabs = LIBRARY_ENTRY_TREES[system]?.map(entryToView) ?? LIBRARY_FLOWS[system]?.map(graphToView);
+    return tabs && mergeViews(tabs);
+  }, [system]);
   const [mode, setMode] = useState<'list' | 'flow'>('list');
-  const [flowTab, setFlowTab] = useState(0);
   // 選択中のノード (複数可)。表は選択ノードのケースの和集合
   const [flowSel, setFlowSel] = useState<Set<string>>(new Set());
   const [showUnassigned, setShowUnassigned] = useState(false);
@@ -189,14 +191,9 @@ function LibraryList({ system }: { system: string }) {
       .finally(() => setLoading(false));
   }, [system]);
 
-  const matches = (r: TcRow, f: string) => filters[f].length === 0 || filters[f].includes(r[f] || '');
+  const matches = (r: TcRow, f: string) => matchesFilter(r, f, filters[f]);
 
-  const optionsOf = (key: string): string[] => {
-    let source = rows;
-    if (key === '中分類') source = source.filter((r) => matches(r, '大分類'));
-    if (key === '小分類') source = source.filter((r) => matches(r, '大分類') && matches(r, '中分類'));
-    return Array.from(new Set(source.map((r) => (r[key] || '').trim()).filter(Boolean))).sort() as string[];
-  };
+  const flowTags = useMemo(() => daiTags(rows), [rows]);
 
   const filtered = useMemo(() => {
     let result = rows;
@@ -228,12 +225,12 @@ function LibraryList({ system }: { system: string }) {
   }, [filtered, sort]);
 
   const unassigned = useMemo(
-    () => (flowTabs && mode === 'flow' ? unassignedOf(flowTabs, sorted) : []),
-    [flowTabs, mode, sorted],
+    () => (flowView && mode === 'flow' ? unassignedOf([flowView], sorted) : []),
+    [flowView, mode, sorted],
   );
-  const flowCases = useMemo(
-    () => (flowTabs && mode === 'flow' && flowTabs[flowTab] ? nodeCases(flowTabs[flowTab], sorted) : new Map()),
-    [flowTabs, flowTab, mode, sorted],
+  const flowCases = useMemo<Map<string, NodeCases<TcRow>>>(
+    () => (flowView && mode === 'flow' ? nodeCases(flowView, sorted) : new Map()),
+    [flowView, mode, sorted],
   );
 
   // 表に出す行：フロー表示では選んだノードのケースの和集合 (並びは一覧と同じ)
@@ -272,16 +269,12 @@ function LibraryList({ system }: { system: string }) {
     setFilters((prev) => {
       const next = { ...prev, [field]: values };
       // 上位の分類を変えたら、候補から外れた下位の選択だけ外す
-      const keep = (key: string, src: TcRow[]) => {
-        const avail = new Set(src.map((r) => r[key] || ''));
-        next[key] = next[key].filter((v) => avail.has(v));
+      const keep = (key: string) => {
+        const avail = filterOptions(rows, next, key);
+        next[key] = next[key].filter((v) => avail.includes(v));
       };
-      const m = (r: TcRow, f: string) => next[f].length === 0 || next[f].includes(r[f] || '');
-      if (field === '大分類') {
-        keep('中分類', rows.filter((r) => m(r, '大分類')));
-        keep('小分類', rows.filter((r) => m(r, '大分類') && m(r, '中分類')));
-      }
-      if (field === '中分類') keep('小分類', rows.filter((r) => m(r, '大分類') && m(r, '中分類')));
+      if (field === '大分類') keep('中分類');
+      if (field === '大分類' || field === '中分類') keep('小分類');
       return next;
     });
 
@@ -335,7 +328,7 @@ function LibraryList({ system }: { system: string }) {
         <h2 className="text-xl font-bold text-neutral-900">
           {SYSTEM_DISPLAY_NAME[system] || system}
         </h2>
-        {flowTabs && (
+        {flowView && (
           <div className="inline-flex rounded-lg border border-neutral-200 bg-white p-0.5 text-sm">
             {(['list', 'flow'] as const).map((m) => (
               <button
@@ -393,7 +386,7 @@ function LibraryList({ system }: { system: string }) {
           {FILTER_FIELDS.map((f) => (
             <div key={f} className="min-w-[120px] flex-1">
               <label className="text-[11px] font-semibold text-neutral-500 block mb-1">{f}</label>
-              <MultiSelect options={optionsOf(f)} value={filters[f]} onChange={(v) => setFilter(f, v)} />
+              <MultiSelect options={filterOptions(rows, filters, f)} value={filters[f]} onChange={(v) => setFilter(f, v)} />
             </div>
           ))}
           {hasFilter && (
@@ -408,12 +401,13 @@ function LibraryList({ system }: { system: string }) {
       </div>
 
       {/* フロー表示 */}
-      {mode === 'flow' && flowTabs && (
+      {mode === 'flow' && flowView && (
         <>
           <LibraryFlow
-            tabs={flowTabs}
-            tabIndex={flowTab}
-            onTab={(i) => { setFlowTab(i); changeFlowSel(() => new Set()); }}
+            sections={pruneView(flowView, flowCases, flowSel).sections}
+            tags={flowTags}
+            dai={filters['大分類']}
+            onDai={(values) => { setFilter('大分類', values); changeFlowSel(() => new Set()); }}
             cases={flowCases}
             selected={flowSel}
             onToggle={toggleFlowNode}
@@ -525,7 +519,7 @@ function LibraryList({ system }: { system: string }) {
                   </td>
                   {LIST_COLUMNS.map((col) => {
                     const v = r[col] || '';
-                    const wide = col === 'テスト内容' || col === '機能名';
+                    const wide = col === 'テスト内容';
                     return (
                       <td
                         key={col}
