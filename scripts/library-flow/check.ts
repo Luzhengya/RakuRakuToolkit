@@ -17,14 +17,14 @@ const TEMP = fileURLToPath(new URL('../../temp', import.meta.url));
 let n = 0;
 const test = (name: string, fn: () => void) => { fn(); n++; console.log('OK', name); };
 
-// combos/*.tsv（件数 大分類 中分類 小分類 機能名）を1件ずつのケースに展開する
+// combos/*.tsv（件数 大分類 中分類 小分類 機能名 カテゴリ）を1件ずつのケースに展開する
 function loadRows(sys: string) {
   const lines = fs.readFileSync(`${S}/${sys}_combos.tsv`, 'utf8').split(/\r?\n/);
   const total = +lines[0].split('\t')[1];
   const rows: Record<string, string>[] & { id: string }[] = [];
   for (const l of lines.slice(1).filter(Boolean)) {
-    const [c, dai, chu, sho, kino] = l.split('\t');
-    for (let i = 0; i < +c; i++) rows.push({ id: `r${rows.length}`, '大分類': dai, '中分類': chu, '小分類': sho ?? '', '機能名': kino ?? '' });
+    const [c, dai, chu, sho, kino, cat] = l.split('\t');
+    for (let i = 0; i < +c; i++) rows.push({ id: `r${rows.length}`, '大分類': dai, '中分類': chu, '小分類': sho ?? '', '機能名': kino ?? '', 'カテゴリ': cat ?? '' });
   }
   return { rows, total };
 }
