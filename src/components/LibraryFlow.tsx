@@ -13,6 +13,11 @@ const TONE: Record<Tone, string> = {
   screen: 'bg-[#fff2cc] border-[#d4a017]',
   action: 'bg-white border-neutral-500',
   shared: 'bg-neutral-50 border-neutral-400 border-dashed',
+  // 管理業務タブ：画面＝黄／ポップアップ＝白／ボタン＝青／PDF・ファイル＝青（太枠）／共通＝橙
+  popup: 'bg-white border-neutral-500',
+  button: 'bg-[#c5d9f1] border-[#5b9bd5]',
+  file: 'bg-[#c5d9f1] border-[#1f4e79] shadow-[inset_0_0_0_1.5px_#1f4e79]',
+  common: 'bg-[#fbd5b5] border-[#e6a56c]',
 };
 
 type Props = {

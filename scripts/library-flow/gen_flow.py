@@ -7,7 +7,7 @@
 #   python scripts/library-flow/gen_flow.py         … src/data/libraryFlows.ts と temp/ の確認用 md を出力
 #   npx tsx scripts/library-flow/check.ts           … 出力データの整合チェック
 #
-# ノードの条件（大分類・中分類・小分類・機能名）でケースを割り当てる。遷移はケースに情報が無いため
+# ノードの条件（大分類・中分類・小分類・機能名・カテゴリ）でケースを割り当てる。遷移はケースに情報が無いため
 # report_client / wreport_admin のソースから推定し、各ツリー定義に手で書いている。
 import sys, json, os
 
@@ -20,6 +20,7 @@ TS_OUT = os.path.join(ROOT, 'src', 'data', 'libraryFlows.ts')
 sys.path.insert(0, HERE)
 import entry_tree
 import admin_tree
+import case_gap
 
 
 def load_rows(name):
@@ -27,8 +28,8 @@ def load_rows(name):
     for i, l in enumerate(open(os.path.join(S, f'{name}_combos.tsv'), encoding='utf-8')):
         if i == 0:
             continue
-        c, d, m, sm, f = (l.rstrip('\n').split('\t') + [''] * 5)[:5]
-        rows.append((int(c), {'大': d, '中': m, '小': sm, '機': f}))
+        c, d, m, sm, f, ct = (l.rstrip('\n').split('\t') + [''] * 6)[:6]
+        rows.append((int(c), {'大': d, '中': m, '小': sm, '機': f, 'カ': ct}))
     return rows
 
 
@@ -38,6 +39,8 @@ for name, tabs, head in [('wreport_base', None, None), ('wreport_admin_base', ad
     rows = load_rows(name)
     print(f'[{name}] uncovered =', entry_tree.write_draft(rows, os.path.join(OUT, f'entry_flow_{name}.md'), tabs, head))
     entry[name] = entry_tree.to_json(rows, tabs)
+    if name == 'wreport_admin_base':
+        case_gap.write(rows, os.path.join(OUT, f'case_gap_{name}.md'))  # ケース修正用の不一致一覧
 
 open(TS_OUT, 'w', encoding='utf-8', newline='\n').write(
     '// TestCase Library のフロー表示用データ。\n'

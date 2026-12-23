@@ -24,8 +24,10 @@ def hit(r, rule):
     return True
 
 
-def N(label, own=(), com=(), kids=(), fn=False, note='', rest=False):
-    return {'label': label, 'own': list(own), 'com': list(com), 'kids': list(kids), 'fn': fn, 'note': note, 'rest': rest}
+# ref＝別の場所で展開済みの画面への参照（点線）。keep＝ケースが0件でも出す。tone＝色の指定（省略時は _tone で決める）
+def N(label, own=(), com=(), kids=(), fn=False, note='', rest=False, ref=False, keep=False, tone=None):
+    return {'label': label, 'own': list(own), 'com': list(com), 'kids': list(kids), 'fn': fn, 'note': note, 'rest': rest,
+            'ref': ref, 'keep': keep, 'tone': tone}
 
 
 def F(label, own=(), com=(), kids=(), note=''):
@@ -250,7 +252,7 @@ def tabs(rows, entry_tabs=None):
             # 旧の申込画面 の下の Step2〜4 は本線と同じなので、その商品の旧の申込画面の case が無ければ枝ごと出さない
             if (n['label'].startswith('旧の申込画面') or n.get('need_own')) and not has(dict(n, com=[])):
                 continue
-            if kids or has(n):
+            if kids or has(n) or n.get('keep'):
                 out.append(dict(n, kids=kids))
         return out
     return [(t, prune(roots)) for t, roots in (entry_tabs or ENTRY_TABS) + [('開発確認用', dev)]]
@@ -258,11 +260,13 @@ def tabs(rows, entry_tabs=None):
 
 # ── 出力 ────────────────────────────────────
 def _tone(n, depth, tab):
+    if n.get('tone'):
+        return n['tone']
     if n['fn']:
         return 'action'
     if depth == 0 and tab not in ('共通', '開発確認用') and n['own']:
         return 'entry'
-    if n['label'].startswith('トップページ') or n['label'] == 'メニュー':
+    if n['label'].startswith('トップページ') or n['label'] in ('メニュー', '共通メニュー'):
         return 'menu'
     return 'screen'
 
@@ -276,6 +280,8 @@ def to_json(rows, entry_tabs=None):
                 o[k] = n[k]
         if n['rest']:
             o['rest'] = True
+        if n.get('ref'):
+            o['ref'] = True
         if n['note']:
             o['note'] = n['note']
         if n['kids']:
@@ -297,7 +303,7 @@ def write_draft(rows, path, entry_tabs=None, head=None):
             own -= match(k['own']); com -= match(k['com'])
         covered.update(own | com)
         cnt = f"{ncount(own)}件" + (f"＋共通{ncount(com)}件" if n['com'] else '')
-        lines.append(f"{'  ' * depth}- {'［機能］' if n['fn'] else ''}**{n['label']}**（{cnt}）" + (f"　※{n['note']}" if n['note'] else ''))
+        lines.append(f"{'  ' * depth}- {'⇢参照 ' if n.get('ref') else ''}{'［機能］' if n['fn'] else ''}**{n['label']}**（{cnt}）" + (f"　※{n['note']}" if n['note'] else ''))
         for k in n['kids']:
             walk(k, depth + 1, n['kids'])
 

@@ -77,9 +77,10 @@ export function buildTree(tab: FlowTab): TreeSection[] {
 // 入口別ツリー (EntryTab) も、遷移図から作った木 (buildTree) も、この形にそろえて描画・集計する。
 // 条件のキー：列（大 中 小 機）＋演算子。演算子なし＝完全一致、~ ＝含む、^ ＝前方一致、$ ＝後方一致、
 //   !~ ＝「|」区切りのどれも含まない。$ は「A または B」の未確定値（修正案の貼り付け）には当てない
-type Field = '大' | '中' | '小' | '機';
+type Field = '大' | '中' | '小' | '機' | 'カ';
 export type Rule = Partial<Record<Field | `${Field}${'~' | '^' | '$' | '!~'}`, string>>;
-export type Tone = 'entry' | 'menu' | 'screen' | 'action' | 'shared';
+// popup／file／button／common は調書管理ツールの管理業務タブだけが使う
+export type Tone = 'entry' | 'menu' | 'screen' | 'action' | 'shared' | 'popup' | 'file' | 'button' | 'common';
 export type EntryNode = {
   id: string;           // タブ内のパス (親の id + '.' + 連番)。祖先は id の前方一致で求まる
   label: string;
@@ -96,7 +97,7 @@ export type EntryNode = {
 export type EntryTab = { title: string; roots: EntryNode[] };
 export type ViewTab = { title: string; sections: { title: string | null; roots: EntryNode[] }[] };
 
-const FIELD = { '大': '大分類', '中': '中分類', '小': '小分類', '機': '機能名' } as const;
+const FIELD = { '大': '大分類', '中': '中分類', '小': '小分類', '機': '機能名', 'カ': 'カテゴリ' } as const;
 const val = (r: CaseLike, k: keyof typeof FIELD) => (r[FIELD[k]] || '').trim();
 
 export function ruleHit(r: CaseLike, rule: Rule): boolean {
@@ -148,7 +149,7 @@ export type NodeCases<T> = { own: T[]; com: T[] };
 // 条件 → 当たる行番号。絞り込みのたびに呼ばれるので、行の値の trim は1回だけ行い、
 // 完全一致のキー (中 / 機 / 大) で索引を引いて候補だけを判定する
 function ruleIndex(rows: CaseLike[]) {
-  const norm = rows.map((r) => ({ '大分類': val(r, '大'), '中分類': val(r, '中'), '小分類': val(r, '小'), '機能名': val(r, '機') }));
+  const norm = rows.map((r) => ({ '大分類': val(r, '大'), '中分類': val(r, '中'), '小分類': val(r, '小'), '機能名': val(r, '機'), 'カテゴリ': val(r, 'カ') }));
   const index = new Map<string, number[]>();
   norm.forEach((r, i) => {
     for (const k of ['大', '中', '機'] as const) {
