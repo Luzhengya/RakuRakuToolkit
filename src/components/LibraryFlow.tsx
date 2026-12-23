@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Minus, Plus, Route } from 'lucide-react';
-import { walkNodes, type EntryNode, type NodeCases, type Tone, type ViewTab } from '../utils/libraryFlow';
+import { walkNodes, type DaiTag, type EntryNode, type NodeCases, type Tone, type ViewTab } from '../utils/libraryFlow';
 import type { TcRow } from './testcaseFields';
 
 // 画面遷移をツリーで表示する (親を左、子を右に縦並び。system_flow.html と同じ見た目)。
@@ -102,41 +102,44 @@ function Branch({ n, cases, selected, onToggle, onPath, folded, onFold }: Props 
   );
 }
 
-export default function LibraryFlow({ tabs, tabIndex, onTab, ...props }: Props & {
-  tabs: ViewTab[];
-  tabIndex: number;
-  onTab: (i: number) => void;
+// 見出しは大分類のラベル。押すと「大分類」の絞り込み (dai) が切り替わる
+export default function LibraryFlow({ sections, tags, dai, onDai, ...props }: Props & {
+  sections: ViewTab['sections'];
+  tags: DaiTag[];
+  dai: string[];
+  onDai: (values: string[]) => void;
 }) {
-  const tab = tabs[tabIndex];
-  // 折りたたんだノード。ノード id はタブごとに振られるため、タブ名と組にして持つ（タブを切り替えても保持）
+  // 折りたたんだノード（大分類を切り替えても保持）
   const [closed, setClosed] = useState<Set<string>>(new Set());
-  const key = (id: string) => `${tab?.title}\u0000${id}`;
-  const folded = (id: string) => closed.has(key(id));
+  const folded = (id: string) => closed.has(id);
   const onFold = (id: string) => setClosed((s) => {
     const next = new Set(s);
-    if (!next.delete(key(id))) next.add(key(id));
+    if (!next.delete(id)) next.add(id);
     return next;
   });
   const foldAll = (fold: boolean) => setClosed((s) => {
     const next = new Set(s);
-    walkNodes(tab?.sections.flatMap((x) => x.roots) ?? [], (n) => {
-      if (n.kids?.length) (fold ? next.add(key(n.id)) : next.delete(key(n.id)));
+    walkNodes(sections.flatMap((x) => x.roots), (n) => {
+      if (n.kids?.length) (fold ? next.add(n.id) : next.delete(n.id));
     });
     return next;
   });
   return (
     <div className="bg-white border border-neutral-200 rounded-xl overflow-hidden">
       <div className="flex flex-wrap gap-1.5 p-3 border-b border-neutral-200">
-        {tabs.map((t, i) => (
-          <button
-            key={t.title}
-            type="button"
-            onClick={() => onTab(i)}
-            className={`px-2.5 py-1 rounded-lg text-xs border ${i === tabIndex ? 'bg-neutral-900 text-white border-neutral-900' : 'bg-white text-neutral-600 border-neutral-200 hover:bg-neutral-50'}`}
-          >
-            {t.title}
-          </button>
-        ))}
+        {[{ label: 'すべて', values: [] }, ...tags].map((t) => {
+          const on = t.values.length ? t.values.some((v) => dai.includes(v)) : dai.length === 0;
+          return (
+            <button
+              key={t.label}
+              type="button"
+              onClick={() => onDai(t.values)}
+              className={`px-2.5 py-1 rounded-lg text-xs border ${on ? 'bg-neutral-900 text-white border-neutral-900' : 'bg-white text-neutral-600 border-neutral-200 hover:bg-neutral-50'}`}
+            >
+              {t.label}
+            </button>
+          );
+        })}
         <div className="ml-auto flex gap-1.5">
           <button
             type="button"
@@ -155,8 +158,11 @@ export default function LibraryFlow({ tabs, tabIndex, onTab, ...props }: Props &
         </div>
       </div>
       <div className="overflow-auto max-h-[60vh] p-4 space-y-3">
-        {tab?.sections.map((s, i) => (
-          <div key={i}>
+        {sections.length === 0 && (
+          <p className="py-8 text-center text-sm text-neutral-400">該当するノードがありません</p>
+        )}
+        {sections.map((s) => (
+          <div key={s.roots[0].id}>
             {s.title && (
               <p className="text-xs font-bold mb-1.5 px-2.5 py-0.5 border-l-4 border-[#5b9bd5] bg-neutral-100">{s.title}</p>
             )}

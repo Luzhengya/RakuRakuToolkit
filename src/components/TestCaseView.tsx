@@ -3,6 +3,7 @@ import { AlertCircle, Bug, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Co
 import { MultiSelect } from './TestCaseLibrary';
 import { ui } from './shared/uiClasses';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+import { filterOptions } from '../utils/libraryFlow';
 import BugTransferForm from './BugTransferForm';
 import BugSummary from './BugSummary';
 import NewTestcaseDialog from './NewTestcaseDialog';
@@ -211,6 +212,21 @@ export default function TestCaseView({ onBack }: { onBack: () => void }) {
     Array.from(new Set<string>(rows.map((r) => (r[key] || '').trim()).filter(Boolean)))
       .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 
+  // 中分類は選択中の大分類、小分類は選択中の大・中分類に属する値だけを出す
+  const linkedOptions = (key: '中分類' | '小分類', major = fMajor, middle = fMiddle): string[] =>
+    filterOptions(rows, { '大分類': major ? [major] : [], '中分類': middle ? [middle] : [] }, key)
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  // 上位の分類を変えたら、候補から外れた下位の選択だけ外す
+  const changeMajor = (major: string) => {
+    const middle = linkedOptions('中分類', major).includes(fMiddle) ? fMiddle : '';
+    setFMajor(major);
+    changeMiddle(middle, major);
+  };
+  const changeMiddle = (middle: string, major = fMajor) => {
+    setFMiddle(middle);
+    if (!linkedOptions('小分類', major, middle).includes(fMinor)) setFMinor('');
+  };
+
   const filtered = useMemo(() => {
     // 全角/半角どちらの空白でも区切る。すべてのキーワードを含む行だけ残す
     const keywords = fKeyword.trim().toLowerCase().split(/[\s　]+/).filter(Boolean);
@@ -221,9 +237,9 @@ export default function TestCaseView({ onBack }: { onBack: () => void }) {
       if (!uc && fShimateki && !(r['ポイント'] || '').includes(SHIMATEKI_MARK)) return false;
       if (!uc && fCategories.length && !fCategories.includes((r['カテゴリ'] || '').trim())) return false;
       if (fVersion && (r['バージョン'] || '') !== fVersion) return false;
-      if (fMajor && (r['大分類'] || '') !== fMajor) return false;
-      if (fMiddle && (r['中分類'] || '') !== fMiddle) return false;
-      if (fMinor && (r['小分類'] || '') !== fMinor) return false;
+      if (fMajor && (r['大分類'] || '').trim() !== fMajor) return false;
+      if (fMiddle && (r['中分類'] || '').trim() !== fMiddle) return false;
+      if (fMinor && (r['小分類'] || '').trim() !== fMinor) return false;
       if (fNote === 'filled' && !(r['備考'] || '').trim()) return false;
       if (!uc && fNormal && (r['正常/異常'] || '').trim() !== fNormal) return false;
       if (keywords.length) {
@@ -621,23 +637,23 @@ export default function TestCaseView({ onBack }: { onBack: () => void }) {
               <div className="grid grid-cols-3 gap-3">
                 <label className="space-y-1 min-w-0">
                   <span className={ui.label}>大分類</span>
-                  <select value={fMajor} onChange={(e) => setFMajor(e.target.value)} className={selectCls + ' w-full'}>
+                  <select value={fMajor} onChange={(e) => changeMajor(e.target.value)} className={selectCls + ' w-full'}>
                     <option value="">すべて</option>
                     {optionsOf('大分類').map((v) => <option key={v} value={v}>{v}</option>)}
                   </select>
                 </label>
                 <label className="space-y-1 min-w-0">
                   <span className={ui.label}>中分類</span>
-                  <select value={fMiddle} onChange={(e) => setFMiddle(e.target.value)} className={selectCls + ' w-full'}>
+                  <select value={fMiddle} onChange={(e) => changeMiddle(e.target.value)} className={selectCls + ' w-full'}>
                     <option value="">すべて</option>
-                    {optionsOf('中分類').map((v) => <option key={v} value={v}>{v}</option>)}
+                    {linkedOptions('中分類').map((v) => <option key={v} value={v}>{v}</option>)}
                   </select>
                 </label>
                 <label className="space-y-1 min-w-0">
                   <span className={ui.label}>小分類</span>
                   <select value={fMinor} onChange={(e) => setFMinor(e.target.value)} className={selectCls + ' w-full'}>
                     <option value="">すべて</option>
-                    {optionsOf('小分類').map((v) => <option key={v} value={v}>{v}</option>)}
+                    {linkedOptions('小分類').map((v) => <option key={v} value={v}>{v}</option>)}
                   </select>
                 </label>
               </div>
