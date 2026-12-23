@@ -7701,7 +7701,15 @@ app.post("/api/testcase/create", async (req, res) => {
 // 同じ ケース番号 + CMDB番号 の既存行があれば上書き (記入のある項目だけ)。
 // 既存に無いケース番号・空欄は「CMDB番号-連番」で自動採番して追加する。
 
-const TC_IMPORT_COLUMNS: string[] = TESTCASE_NOTION_FIELDS.map((f) => f.name);
+// 並びは ai-dev-platform の TestCaseインポートテンプレート.xlsx と同じ (変えるときは両方直す)。
+// 読み込みは見出し名で列を探すため、並びが違う旧テンプレートのファイルも取り込める。
+// TESTCASE_NOTION_FIELDS に項目を足したらここにも足す。
+const TC_IMPORT_COLUMNS: string[] = [
+  "ケース番号", "システム", "月次", "CMDB番号", "要件名", "機能名", "大分類", "中分類", "小分類",
+  "カテゴリ", "テスト内容", "前提条件", "ステップ", "予期結果", "テスト結果", "備考", "ポイント", "優先級",
+  "正常/異常", "作成者", "作成日", "バージョン", "関連NO", "更新者", "更新日", "再テスト結果",
+  "再実施者", "再実施日", "状態", "源",
+];
 // キー (上書きで触らない) と、システム管理の項目 (Excel の値は無視する)
 const TC_IMPORT_KEY_FIELDS = new Set(["ケース番号", "システム", "CMDB番号"]);
 const TC_IMPORT_SYSTEM_FIELDS = new Set(["作成日", "更新日", "バージョン"]);
