@@ -1776,7 +1776,7 @@ function parseBugLeakItem(page: any): BugLeakItem {
     defect: propertyToPlainText(p["障害内容"]),
     process: propertyToPlainText(p["指摘工程"]),
     category: propertyToPlainText(p["指摘分類"]),
-    cause: propertyToPlainText(pickProperty(p, ["原因区分（要件定義、設計、実装）", "原因区分"])),
+    cause: propertyToPlainText(pickProperty(p, ["原因区分 （要件定義、設計、実装）", "原因区分（要件定義、設計、実装）", "原因区分"])),
     releaseTime: propertyToPlainText(p["リリース時期"]),
     tcResult: propertyToPlainText(p["TestCenter確認結果"]),
     status: propertyToPlainText(p["状態"]),
@@ -1796,7 +1796,7 @@ const BUGLEAK_FIELDS: { key: string; names: string[] }[] = [
   { key: "defect", names: ["障害内容"] },
   { key: "process", names: ["指摘工程"] },
   { key: "category", names: ["指摘分類"] },
-  { key: "cause", names: ["原因区分（要件定義、設計、実装）", "原因区分"] },
+  { key: "cause", names: ["原因区分 （要件定義、設計、実装）", "原因区分（要件定義、設計、実装）", "原因区分"] },
   { key: "releaseTime", names: ["リリース時期"] },
   { key: "tcResult", names: ["TestCenter確認結果"] },
   { key: "status", names: ["状態"] },
@@ -4264,7 +4264,7 @@ app.post("/api/stats/bugleak/:id/complete", async (req, res) => {
   if (!notion || !databaseId) return res.status(503).json({ error: "Notion API credentials not configured" });
   const pageId = String(req.params.id ?? "").trim();
   if (!pageId) return res.status(400).json({ error: "id は必須です" });
-  const { tcResult, improvable, checklistTitle, system } = req.body ?? {};
+  const { tcResult, improvable, checklist } = req.body ?? {};
   try {
     const dataSourceId = await resolveBugLeakDataSource(databaseId);
     const ds: any = await (notion as any).dataSources.retrieve({ data_source_id: dataSourceId });
@@ -4289,40 +4289,8 @@ app.post("/api/stats/bugleak/:id/complete", async (req, res) => {
       const built = buildBugProperty(schema[stName], "確認完了");
       if (built) props[stName] = built;
     }
-    // Create checklist item if title provided
-    let checklistId: string | null = null;
-    if (checklistTitle && String(checklistTitle).trim()) {
-      try {
-        const clDataSourceId = await resolveChecklistDataSource();
-        const clDs: any = await (notion as any).dataSources.retrieve({ data_source_id: clDataSourceId });
-        const clSchema: Record<string, any> = clDs?.properties ?? {};
-        const clProps: Record<string, any> = {};
-        // find title property
-        for (const [name, prop] of Object.entries(clSchema) as [string, any][]) {
-          if (prop.type === "title") {
-            clProps[name] = { title: [{ type: "text", text: { content: String(checklistTitle).trim() } }] };
-            break;
-          }
-        }
-        // find システム property
-        for (const [name, prop] of Object.entries(clSchema) as [string, any][]) {
-          if (name.includes("システム") || name.includes("サービス")) {
-            const built = buildBugProperty(prop, String(system ?? ""));
-            if (built) clProps[name] = built;
-            break;
-          }
-        }
-        const created: any = await withNotionRetry("pages.create", () =>
-          notion!.pages.create({
-            parent: { type: "data_source_id", data_source_id: clDataSourceId } as any,
-            properties: clProps,
-          } as any),
-        );
-        checklistId = created?.id ?? null;
-      } catch (e) {
-        console.error("Failed to create checklist item:", e);
-      }
-    }
+    // Create checklist item if title provided. 失敗時は確認完了にせずエラーを返す (入力を失わせない)
+    const checklistId = checklist?.["テスト内容"]?.trim() ? await createChecklistItem(checklist) : null;
     // Link checklist if created
     if (checklistId) {
       const clName = pickSchemaName(schema, ["チェックリスト"]);
@@ -4413,6 +4381,28 @@ async function resolveChecklistDataSource(): Promise<string> {
   return dataSourceId;
 }
 
+// 1件作成して id を返す。checklist 画面の新規と、品質管理の確認完了で共用
+async function createChecklistItem(form: Record<string, unknown>): Promise<string> {
+  const dataSourceId = await resolveChecklistDataSource();
+  const ds: any = await (notion as any).dataSources.retrieve({ data_source_id: dataSourceId });
+  const schema: Record<string, any> = ds?.properties ?? {};
+  const properties: Record<string, any> = {};
+  for (const [key, val] of Object.entries(form)) {
+    if (key === "id" || val === undefined || val === null) continue;
+    const prop = schema[key];
+    if (!prop) continue;
+    const built = buildBugProperty(prop, String(val));
+    if (built) properties[key] = built;
+  }
+  const created: any = await withNotionRetry("pages.create", () =>
+    notion!.pages.create({
+      parent: { type: "data_source_id", data_source_id: dataSourceId } as any,
+      properties,
+    } as any),
+  );
+  return created.id;
+}
+
 // GET /api/stats/checklist — 全件 + スキーマ
 app.get("/api/stats/checklist", async (_req, res) => {
   if (!notion || !process.env.NOTION_CHECKLIST_DATABASE_ID) {
@@ -4491,24 +4481,7 @@ app.post("/api/stats/checklist", async (req, res) => {
     return res.status(503).json({ error: "Checklist DB not configured" });
   }
   try {
-    const dataSourceId = await resolveChecklistDataSource();
-    const ds: any = await (notion as any).dataSources.retrieve({ data_source_id: dataSourceId });
-    const schema: Record<string, any> = ds?.properties ?? {};
-    const properties: Record<string, any> = {};
-    for (const [key, val] of Object.entries(req.body ?? {})) {
-      if (key === "id" || val === undefined || val === null) continue;
-      const prop = schema[key];
-      if (!prop) continue;
-      const built = buildBugProperty(prop, String(val));
-      if (built) properties[key] = built;
-    }
-    const created: any = await withNotionRetry("pages.create", () =>
-      notion!.pages.create({
-        parent: { type: "data_source_id", data_source_id: dataSourceId } as any,
-        properties,
-      } as any),
-    );
-    return res.json({ id: created.id });
+    return res.json({ id: await createChecklistItem(req.body ?? {}) });
   } catch (error) {
     console.error("Stats checklist create error:", error);
     return res.status(500).json({ error: "Failed to create checklist item" });
