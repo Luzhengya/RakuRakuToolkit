@@ -1,5 +1,5 @@
 # TestCase Library のフロー表示用データを組み立てる。
-#   wreport_base       … 入口別ツリー（entry_tree.py）
+#   wreport_base       … 入口ごとの 画面 → ボタン → 画面 の遷移図（client_tree.py。書き方は admin_tree.py と同じ）
 #   wreport_admin_base … 管理業務・旧申込画面のツリー（admin_tree.py。書き方は entry_tree.py と同じ）
 #
 # 使い方（リポジトリ直下で）:
@@ -20,6 +20,7 @@ TS_OUT = os.path.join(ROOT, 'src', 'data', 'libraryFlows.ts')
 sys.path.insert(0, HERE)
 import entry_tree
 import admin_tree
+import client_tree
 import case_gap
 
 
@@ -35,7 +36,7 @@ def load_rows(name):
 
 os.makedirs(OUT, exist_ok=True)
 entry = {}
-for name, tabs, head in [('wreport_base', None, None), ('wreport_admin_base', admin_tree.TABS, admin_tree.HEAD)]:
+for name, tabs, head in [('wreport_base', client_tree.TABS, client_tree.HEAD), ('wreport_admin_base', admin_tree.TABS, admin_tree.HEAD)]:
     rows = load_rows(name)
     print(f'[{name}] uncovered =', entry_tree.write_draft(rows, os.path.join(OUT, f'entry_flow_{name}.md'), tabs, head))
     entry[name] = entry_tree.to_json(rows, tabs)
