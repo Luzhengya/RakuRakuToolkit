@@ -59,6 +59,12 @@ interface BugLeakItem {
   checklistIds: string[];
 }
 
+interface BugLeakCompleteForm {
+  tcResult: string;
+  improvable: string;
+  checklist: Record<string, string> | null;
+}
+
 interface FieldInfo {
   type: string;
   options: string[];
@@ -431,6 +437,23 @@ export function MonthCalendar({ year, month, onSelect }: { year: number; month: 
   );
 }
 
+// チェックリスト本文 (callout / 表 / 画像) の表示スタイル
+const CHECKLIST_BODY_CLASS = 'notion-content text-sm text-neutral-700 bg-white border border-neutral-200 rounded-lg p-3 overflow-x-auto space-y-1.5 [&_.callout]:bg-neutral-50 [&_.callout]:rounded-md [&_.callout]:p-2 [&_.callout]:my-1.5 [&_.callout]:font-medium [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:font-normal [&_table]:my-2 [&_table]:border-collapse [&_table]:text-xs [&_table]:font-normal [&_td]:border [&_td]:border-neutral-200 [&_td]:px-2 [&_td]:py-1 [&_td]:align-top [&_tr:first-child]:bg-neutral-100 [&_img]:max-w-full [&_img]:max-h-[400px] [&_img]:rounded-lg [&_img]:object-contain [&_img]:my-2';
+
+// 適用条件・確認観点 (checklist の統一項目)
+function ChecklistRule({ condition, viewpoints }: { condition: string; viewpoints: string }) {
+  return (
+    <>
+      {[['適用条件', condition], ['確認観点', viewpoints]].map(([label, value]) => value && (
+        <div key={label}>
+          <h5 className="text-[11px] font-semibold text-neutral-500">{label}</h5>
+          <p className="text-sm text-neutral-700 whitespace-pre-wrap">{value}</p>
+        </div>
+      ))}
+    </>
+  );
+}
+
 // 関連チェックリスト1件 (api の checklist-title が返す items)
 interface ChecklistDetail {
   id: string;
@@ -438,6 +461,8 @@ interface ChecklistDetail {
   testType: string;
   system: string;
   comment: string;
+  condition: string;
+  viewpoints: string;
   html: string;
 }
 
@@ -493,17 +518,19 @@ function BugLeakDetailDialog({ item, onClose }: { item: BugLeakItem; onClose: ()
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={onClose}>
-      <div className="bg-white rounded-xl shadow-xl w-full max-w-4xl max-h-[85vh] overflow-y-auto p-5" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-start justify-between mb-4">
-          <div>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+      {/* 見出しは固定し、本文だけスクロールさせる */}
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-neutral-200 shrink-0">
+          <div className="min-w-0 break-words">
             <h3 className="text-base font-bold">{item.feature || '(機能名なし)'}</h3>
             <p className="text-xs text-neutral-500">{item.system}</p>
           </div>
-          <button onClick={onClose} className="p-1 text-neutral-400 hover:text-neutral-700"><X size={18} /></button>
+          <button onClick={onClose} aria-label="閉じる" className="shrink-0 p-1 text-neutral-400 hover:text-neutral-700"><X size={18} /></button>
         </div>
 
-        <div className="flex gap-5">
+        <div className="p-5 overflow-y-auto">
+        <div className="flex flex-col md:flex-row gap-5">
           {/* Left: main content */}
           <div className="flex-1 space-y-3 min-w-0">
             {longField('障害内容', item.defect)}
@@ -520,7 +547,7 @@ function BugLeakDetailDialog({ item, onClose }: { item: BugLeakItem; onClose: ()
           </div>
 
           {/* Right: properties sidebar */}
-          <div className="w-48 flex-shrink-0 space-y-0">
+          <div className="w-full md:w-48 flex-shrink-0 space-y-0">
             {propRow('案件別', item.caseMonth)}
             {propRow('CMDB', item.cmdb)}
             {propRow('指摘工程', item.process)}
@@ -561,10 +588,11 @@ function BugLeakDetailDialog({ item, onClose }: { item: BugLeakItem; onClose: ()
                       {cl.system && <span className="rounded-full bg-white text-neutral-600 border border-neutral-200 px-2 py-0.5">{cl.system}</span>}
                     </div>
                   )}
+                  <ChecklistRule condition={cl.condition} viewpoints={cl.viewpoints} />
                   {cl.comment && <p className="text-xs text-neutral-600 whitespace-pre-wrap">{cl.comment}</p>}
                   {cl.html.trim() ? (
                     <div
-                      className="notion-content text-sm text-neutral-700 bg-white border border-neutral-200 rounded-lg p-3 overflow-x-auto space-y-1.5 [&_.callout]:bg-neutral-50 [&_.callout]:rounded-md [&_.callout]:p-2 [&_.callout]:my-1.5 [&_.callout]:font-medium [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:font-normal [&_table]:my-2 [&_table]:border-collapse [&_table]:text-xs [&_table]:font-normal [&_td]:border [&_td]:border-neutral-200 [&_td]:px-2 [&_td]:py-1 [&_td]:align-top [&_tr:first-child]:bg-neutral-100 [&_img]:max-w-full [&_img]:max-h-[400px] [&_img]:rounded-lg [&_img]:object-contain [&_img]:my-2"
+                      className={CHECKLIST_BODY_CLASS}
                       dangerouslySetInnerHTML={{ __html: cl.html }}
                     />
                   ) : (
@@ -581,29 +609,37 @@ function BugLeakDetailDialog({ item, onClose }: { item: BugLeakItem; onClose: ()
             </div>
           )}
         </div>
+        </div>
       </div>
     </div>
   );
 }
+
+// サービス名とチェックリストのシステム名は表記が違う (Jmottoポータル / J-MOTTOポータル)。大文字小文字とハイフンを無視して選択肢に合わせる
+const normalizeSystem = (name: string) => name.replace(/-/g, '').toLowerCase();
 
 // BugLeak Complete Dialog
 function BugLeakCompleteDialog({
   item,
   fields,
   saving,
+  error,
   onSave,
   onClose,
 }: {
   item: BugLeakItem;
   fields: Record<string, FieldInfo>;
   saving: boolean;
-  onSave: (form: { tcResult: string; improvable: string; checklistTitle: string }) => void;
+  error: string | null;
+  onSave: (form: BugLeakCompleteForm) => void;
   onClose: () => void;
 }) {
   const [tcResult, setTcResult] = useState(item.tcResult);
   const [improvable, setImprovable] = useState(item.improvable);
-  const [checklistTitle, setChecklistTitle] = useState('');
-  const [showChecklistInput, setShowChecklistInput] = useState(false);
+  // null = チェックリストを追加しない
+  const [checklist, setChecklist] = useState<Record<string, string> | null>(null);
+  const [checklistFields, setChecklistFields] = useState<ChecklistFields>({});
+  const [checklistState, setChecklistState] = useState<'idle' | 'loading' | 'error'>('idle');
   const [checklistTitles, setChecklistTitles] = useState<string[]>([]);
 
   const improvableOptions = fields.improvable?.options ?? [];
@@ -618,9 +654,23 @@ function BugLeakCompleteDialog({
     }
   }, [item.id, item.checklistIds]);
 
+  // 入力欄は checklist 画面と同じ項目・選択肢を使う
+  const openChecklist = async () => {
+    setChecklistState('loading');
+    try {
+      const res = await fetch('/api/stats/checklist');
+      if (!res.ok) throw new Error();
+      const f: ChecklistFields = (await res.json()).fields ?? {};
+      const system = f['システム']?.options.find((o) => normalizeSystem(o) === normalizeSystem(item.system)) ?? '';
+      setChecklistFields(f);
+      setChecklist(checklistFormValues(f, { 'システム': system }));
+      setChecklistState('idle');
+    } catch { setChecklistState('error'); }
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={onClose}>
-      <div className="bg-white rounded-xl shadow-xl w-full max-w-md p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={checklist ? undefined : onClose}>
+      <div className={`bg-white rounded-xl shadow-xl w-full max-h-[85vh] overflow-y-auto p-5 space-y-4 ${checklist ? 'max-w-2xl' : 'max-w-md'}`} onClick={(e) => e.stopPropagation()}>
         <h3 className="text-base font-bold">確認完了</h3>
         <p className="text-xs text-neutral-500">{item.feature} — {item.system}</p>
 
@@ -642,19 +692,29 @@ function BugLeakCompleteDialog({
               <div className="bg-neutral-50 rounded-lg p-2 text-sm text-neutral-700">
                 {item.checklist || checklistTitles.join(', ') || '(関連あり)'}
               </div>
-            ) : showChecklistInput ? (
-              <input value={checklistTitle} onChange={(e) => setChecklistTitle(e.target.value)} placeholder="チェックリスト名を入力" className="w-full px-3 py-2 text-sm border border-neutral-200 rounded-lg" autoFocus />
+            ) : checklist ? (
+              <div className="bg-purple-50 border border-purple-200 rounded-lg p-3 space-y-2">
+                <ChecklistInputs fields={checklistFields} form={checklist} onChange={setChecklist} />
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-neutral-500">「テスト内容」は必須です</span>
+                  <button onClick={() => setChecklist(null)} disabled={saving} className="text-xs text-neutral-500 hover:text-neutral-700">追加をやめる</button>
+                </div>
+              </div>
             ) : (
-              <button onClick={() => setShowChecklistInput(true)} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs text-blue-600 border border-blue-200 rounded-lg hover:bg-blue-50">
-                <Plus size={12} />追加
-              </button>
+              <>
+                <button onClick={openChecklist} disabled={checklistState === 'loading'} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs text-blue-600 border border-blue-200 rounded-lg hover:bg-blue-50 disabled:opacity-50">
+                  {checklistState === 'loading' ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}追加
+                </button>
+                {checklistState === 'error' && <p className="mt-1 text-xs text-red-600">チェックリスト項目の読み込みに失敗しました</p>}
+              </>
             )}
           </div>
         </div>
 
+        {error && <p className="text-xs text-red-600">{error}</p>}
         <div className="flex justify-end gap-2 pt-2">
           <button onClick={onClose} className="px-4 py-2 text-sm text-neutral-500 hover:text-neutral-700">キャンセル</button>
-          <button onClick={() => onSave({ tcResult, improvable, checklistTitle })} disabled={saving} className="px-4 py-2 text-sm bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50">
+          <button onClick={() => onSave({ tcResult, improvable, checklist })} disabled={saving || (!!checklist && !checklist['テスト内容']?.trim())} className="px-4 py-2 text-sm bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50">
             {saving ? '保存中...' : '確認完了にする'}
           </button>
         </div>
@@ -810,17 +870,19 @@ export function BugLeakPage() {
     } catch { setError('削除に失敗しました'); }
   };
 
-  const handleComplete = async (form: { tcResult: string; improvable: string; checklistTitle: string }) => {
+  const handleComplete = async (form: BugLeakCompleteForm) => {
     if (!completeItem || saving) return;
     setSaving(true);
+    setError(null);
     try {
       const res = await fetch(`/api/stats/bugleak/${completeItem.id}/complete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...form, system: completeItem.system }),
+        body: JSON.stringify(form),
       });
       if (!res.ok) throw new Error();
-      setItems((prev) => prev.map((i) => i.id === completeItem.id ? { ...i, status: '確認完了', tcResult: form.tcResult, improvable: form.improvable } : i));
+      const { checklistId } = await res.json();
+      setItems((prev) => prev.map((i) => i.id === completeItem.id ? { ...i, status: '確認完了', tcResult: form.tcResult, improvable: form.improvable, checklistIds: checklistId ? [checklistId] : i.checklistIds } : i));
       setCompleteItem(null);
     } catch { setError('更新に失敗しました'); } finally { setSaving(false); }
   };
@@ -856,7 +918,7 @@ export function BugLeakPage() {
           items={serviceItems}
           onRowClick={setDetailItem}
           onDelete={setDeleteTarget}
-          onComplete={setCompleteItem}
+          onComplete={(item) => { setError(null); setCompleteItem(item); }}
         />
       ))}
 
@@ -867,7 +929,7 @@ export function BugLeakPage() {
       )}
 
       {detailItem && <BugLeakDetailDialog item={detailItem} onClose={() => setDetailItem(null)} />}
-      {completeItem && <BugLeakCompleteDialog item={completeItem} fields={fields} saving={saving} onSave={handleComplete} onClose={() => setCompleteItem(null)} />}
+      {completeItem && <BugLeakCompleteDialog item={completeItem} fields={fields} saving={saving} error={error} onSave={handleComplete} onClose={() => setCompleteItem(null)} />}
       {deleteTarget && <ConfirmDialog message="この案件を削除しますか？この操作は取り消せません。" onConfirm={() => handleDelete(deleteTarget)} onCancel={() => setDeleteTarget(null)} />}
     </div>
   );
@@ -875,15 +937,138 @@ export function BugLeakPage() {
 
 // ── Part 4: Checklist Page ──
 
+type ChecklistRow = Record<string, any>;
+type ChecklistFields = Record<string, { type: string; options: string[] }>;
+
+const CHECKLIST_RELATION = '開発品質改善資料';
+const CHECKLIST_COLS = ['ID', 'テスト内容', 'システム', 'テスト種類', 'カテゴリ', '適用条件', '確認観点', CHECKLIST_RELATION, 'コメント'];
+const CHECKLIST_FORM_COLS = ['テスト内容', 'システム', 'テスト種類', 'カテゴリ', '適用条件', '確認観点', 'コメント'];
+const CHECKLIST_LONG_COLS = ['適用条件', '確認観点'];
+const CHECKLIST_PLACEHOLDER: Record<string, string> = {
+  'テスト内容': '対象（画面・機能）：確認すること',
+  '適用条件': '〜を追加・修正する場合',
+  '確認観点': '1. 操作・条件 → 期待結果',
+};
+const CHECKLIST_COL_CLASS: Record<string, string> = {
+  'テスト内容': 'min-w-[180px]', '適用条件': 'min-w-[180px]', '確認観点': 'min-w-[320px]',
+};
+// Notion のテキスト1件の上限
+const CHECKLIST_TEXT_MAX = 2000;
+
+const checklistFormValues = (fields: ChecklistFields, initial: ChecklistRow): Record<string, string> =>
+  Object.fromEntries(CHECKLIST_FORM_COLS.filter((name) => fields[name]).map((name) => [name, String(initial[name] ?? '')]));
+
+// 新規・編集・品質管理の確認完了で共通の入力欄。複数選択は api と同じ ", " 区切りの文字列で持つ
+function ChecklistInputs({ fields, form, onChange }: {
+  fields: ChecklistFields;
+  form: Record<string, string>;
+  onChange: (form: Record<string, string>) => void;
+}) {
+  const set = (name: string, value: string) => onChange({ ...form, [name]: value });
+  const toggle = (name: string, option: string) => {
+    const current = form[name].split(', ').filter(Boolean);
+    set(name, (current.includes(option) ? current.filter((o) => o !== option) : [...current, option]).join(', '));
+  };
+  const inputClass = 'w-full text-xs border rounded px-1.5 py-1 bg-white';
+  return (
+    <>
+      {Object.keys(form).map((name) => {
+        const { type, options } = fields[name];
+        return (
+          <div key={name}>
+            <label className="text-[10px] text-neutral-500">{name}</label>
+            {type === 'multi_select' ? (
+              <div className="flex flex-wrap gap-x-3 gap-y-1">
+                {options.map((o) => (
+                  <label key={o} className="inline-flex items-center gap-1 text-xs">
+                    <input type="checkbox" checked={form[name].split(', ').includes(o)} onChange={() => toggle(name, o)} />{o}
+                  </label>
+                ))}
+              </div>
+            ) : options.length > 0 ? (
+              <select value={form[name]} onChange={(e) => set(name, e.target.value)} className={inputClass}><option value="">--</option>{options.map((o) => <option key={o} value={o}>{o}</option>)}</select>
+            ) : CHECKLIST_LONG_COLS.includes(name) ? (
+              <textarea value={form[name]} onChange={(e) => set(name, e.target.value)} rows={name === '確認観点' ? 5 : 2} maxLength={CHECKLIST_TEXT_MAX} placeholder={CHECKLIST_PLACEHOLDER[name]} className={inputClass} />
+            ) : (
+              <input value={form[name]} onChange={(e) => set(name, e.target.value)} maxLength={CHECKLIST_TEXT_MAX} placeholder={CHECKLIST_PLACEHOLDER[name]} className={inputClass} />
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function ChecklistForm({ fields, initial, saving, onSave, onCancel }: {
+  fields: ChecklistFields;
+  initial: ChecklistRow;
+  saving: boolean;
+  onSave: (form: Record<string, string>) => void;
+  onCancel: () => void;
+}) {
+  const [form, setForm] = useState(() => checklistFormValues(fields, initial));
+  return (
+    <div className="bg-purple-50 border border-purple-200 rounded-lg p-3 space-y-2">
+      <ChecklistInputs fields={fields} form={form} onChange={setForm} />
+      <div className="flex justify-end gap-1.5">
+        <button onClick={() => onSave(form)} disabled={saving || !form['テスト内容']?.trim()} className="inline-flex items-center gap-1 px-2.5 py-1 text-xs bg-purple-600 text-white rounded-md hover:bg-purple-700 disabled:opacity-50"><Save size={12} />{saving ? '保存中...' : '保存'}</button>
+        <button onClick={onCancel} className="px-2 py-1 text-xs text-neutral-500 hover:text-neutral-700"><X size={14} /></button>
+      </div>
+    </div>
+  );
+}
+
+// 1件の全項目と本文 (図・表・添付名)
+function ChecklistDetailDialog({ item, onClose }: { item: ChecklistRow; onClose: () => void }) {
+  const [html, setHtml] = useState('');
+  const [state, setState] = useState<'loading' | 'done' | 'error'>('loading');
+
+  useEffect(() => {
+    let alive = true;
+    fetch(`/api/stats/checklist/${item.id}/body`)
+      .then((r) => { if (!r.ok) throw new Error(); return r.json(); })
+      .then((d) => { if (alive) { setHtml(d.html ?? ''); setState('done'); } })
+      .catch(() => { if (alive) setState('error'); });
+    return () => { alive = false; };
+  }, [item.id]);
+
+  const tags = ['システム', 'テスト種類', 'カテゴリ'].flatMap((name) => String(item[name] ?? '').split(', ').filter(Boolean));
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+      {/* 見出しは固定し、本文だけスクロールさせる */}
+      <div className="bg-white rounded-2xl shadow-xl w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-neutral-200 shrink-0">
+          <h3 className="min-w-0 break-words text-base font-bold">{item.ID && `No.${item.ID} `}{item._title}</h3>
+          <div className="flex items-center gap-1 shrink-0">
+            <a href={`https://www.notion.so/${String(item.id).replace(/-/g, '')}`} target="_blank" rel="noreferrer" title="Notion で開く" className="p-1 text-neutral-400 hover:text-neutral-700"><ExternalLink size={16} /></a>
+            <button onClick={onClose} aria-label="閉じる" className="p-1 text-neutral-400 hover:text-neutral-700"><X size={18} /></button>
+          </div>
+        </div>
+        <div className="p-5 overflow-y-auto space-y-3">
+        <div className="flex flex-wrap gap-1.5 text-[11px]">
+          {tags.map((t, i) => <span key={i} className="rounded-full bg-purple-50 text-purple-700 border border-purple-200 px-2 py-0.5">{t}</span>)}
+        </div>
+        <ChecklistRule condition={item['適用条件'] ?? ''} viewpoints={item['確認観点'] ?? ''} />
+        {item['コメント'] && <p className="text-xs text-neutral-600 whitespace-pre-wrap">{item['コメント']}</p>}
+        <h5 className="text-[11px] font-semibold text-neutral-500">補足（Notion 本文）</h5>
+        {state === 'loading' ? <p className="text-xs text-neutral-400 inline-flex items-center gap-1.5"><Loader2 size={13} className="animate-spin" />読み込み中...</p>
+          : state === 'error' ? <p className="text-xs text-red-600">本文の読み込みに失敗しました</p>
+          : html.trim() ? <div className={CHECKLIST_BODY_CLASS} dangerouslySetInnerHTML={{ __html: html }} />
+          : <p className="text-xs text-neutral-400">本文なし</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ChecklistPage() {
-  const [items, setItems] = useState<Record<string, any>[]>([]);
-  const [fields, setFields] = useState<Record<string, { type: string; options: string[] }>>({});
+  const [items, setItems] = useState<ChecklistRow[]>([]);
+  const [fields, setFields] = useState<ChecklistFields>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editForm, setEditForm] = useState<Record<string, string>>({});
   const [creating, setCreating] = useState(false);
-  const [createForm, setCreateForm] = useState<Record<string, string>>({});
+  const [detail, setDetail] = useState<ChecklistRow | null>(null);
   const [saving, setSaving] = useState(false);
   const [page, setPage] = useState(1);
 
@@ -899,18 +1084,23 @@ function ChecklistPage() {
 
   useEffect(() => { load(); }, [load]);
 
-  const CHECKLIST_COLS = ['ID', 'テスト内容', 'システム', 'テスト種類', '開発品質改善資料', 'コメント'];
-  const allFields = useMemo(() => Object.entries(fields).map(([name, f]) => ({ name, ...f })), [fields]);
-  const displayCols = useMemo(() => {
-    const cols = CHECKLIST_COLS.map((name) => allFields.find((f) => f.name === name)).filter(Boolean) as typeof allFields;
-    return cols.length > 0 ? cols : allFields.slice(0, 6);
-  }, [allFields]);
-  const editableFields = useMemo(() => allFields.filter((f) => ['title', 'rich_text', 'select', 'status', 'number', 'checkbox', 'date', 'multi_select'].includes(f.type)), [allFields]);
+  const displayCols = CHECKLIST_COLS.filter((name) => fields[name]);
   const totalPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
   const pagedItems = useMemo(() => items.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), [items, page]);
+  const cellText = (item: ChecklistRow, name: string) =>
+    name === CHECKLIST_RELATION ? (item[name]?.length ? `${item[name].length}件` : '') : String(item[name] ?? '');
 
-  const handleCreate = async () => { if (saving) return; setSaving(true); try { const res = await fetch('/api/stats/checklist', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(createForm) }); if (!res.ok) throw new Error(); setCreating(false); setCreateForm({}); await load(); } catch { setError('作成に失敗しました'); } finally { setSaving(false); } };
-  const handleUpdate = async (id: string) => { if (saving) return; setSaving(true); try { const res = await fetch(`/api/stats/checklist/${id}/update`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(editForm) }); if (!res.ok) throw new Error(); setEditingId(null); await load(); } catch { setError('更新に失敗しました'); } finally { setSaving(false); } };
+  const save = async (url: string, form: Record<string, string>, message: string) => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form) });
+      if (!res.ok) throw new Error();
+      setCreating(false);
+      setEditingId(null);
+      await load();
+    } catch { setError(message); } finally { setSaving(false); }
+  };
   const handleDelete = async (id: string) => { try { const res = await fetch(`/api/stats/checklist/${id}`, { method: 'DELETE' }); if (!res.ok) throw new Error(); setItems((prev) => prev.filter((i) => i.id !== id)); } catch { setError('削除に失敗しました'); } };
 
   if (loading) return <div className="flex items-center justify-center py-20 text-neutral-400"><Loader2 size={20} className="animate-spin mr-2" />読み込み中...</div>;
@@ -922,38 +1112,22 @@ function ChecklistPage() {
         <StatCard label="総数" value={items.length} color="bg-purple-50 text-purple-700" />
         <div className="ml-auto">{!creating && <button onClick={() => setCreating(true)} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-blue-600 text-white rounded-lg hover:bg-blue-700"><Plus size={14} />新規</button>}</div>
       </div>
-      {creating && (
-        <div className="bg-purple-50 border border-purple-200 rounded-lg p-3 space-y-2">
-          <div className="grid grid-cols-3 gap-2">
-            {editableFields.slice(0, 6).map((f) => (
-              <div key={f.name}>
-                <label className="text-[10px] text-neutral-500">{f.name}</label>
-                {f.options.length > 0 ? <select value={createForm[f.name] ?? ''} onChange={(e) => setCreateForm((p) => ({ ...p, [f.name]: e.target.value }))} className="w-full text-xs border rounded px-1.5 py-1"><option value="">--</option>{f.options.map((o) => <option key={o} value={o}>{o}</option>)}</select> : <input value={createForm[f.name] ?? ''} onChange={(e) => setCreateForm((p) => ({ ...p, [f.name]: e.target.value }))} className="w-full text-xs border rounded px-1.5 py-1" />}
-              </div>
-            ))}
-          </div>
-          <div className="flex justify-end gap-1.5">
-            <button onClick={handleCreate} disabled={saving} className="inline-flex items-center gap-1 px-2.5 py-1 text-xs bg-purple-600 text-white rounded-md hover:bg-purple-700 disabled:opacity-50"><Save size={12} />{saving ? '保存中...' : '保存'}</button>
-            <button onClick={() => { setCreating(false); setCreateForm({}); }} className="px-2 py-1 text-xs text-neutral-500 hover:text-neutral-700"><X size={14} /></button>
-          </div>
-        </div>
-      )}
+      {creating && <ChecklistForm fields={fields} initial={{}} saving={saving} onSave={(form) => save('/api/stats/checklist', form, '作成に失敗しました')} onCancel={() => setCreating(false)} />}
       <div className="overflow-x-auto bg-white border border-neutral-200 rounded-xl shadow-sm">
         <table className="w-full text-xs">
-          <thead><tr className="border-b border-neutral-200 text-left text-neutral-500">{displayCols.map((f) => <th key={f.name} className="py-2.5 px-3 font-medium">{f.name}</th>)}<th className="py-2.5 px-3 font-medium w-16"></th></tr></thead>
+          <thead><tr className="border-b border-neutral-200 text-left text-neutral-500">{displayCols.map((name) => <th key={name} className="py-2.5 px-3 font-medium whitespace-nowrap">{name}</th>)}<th className="py-2.5 px-3 font-medium w-16"></th></tr></thead>
           <tbody>
             {pagedItems.map((item) => (
               editingId === item.id ? (
-                <tr key={item.id} className="border-b border-neutral-100 bg-purple-50/50">
-                  {displayCols.map((f) => <td key={f.name} className="py-1.5 px-3">{f.options.length > 0 ? <select value={editForm[f.name] ?? ''} onChange={(e) => setEditForm((p) => ({ ...p, [f.name]: e.target.value }))} className="text-xs border rounded px-1 py-1"><option value="">--</option>{f.options.map((o) => <option key={o} value={o}>{o}</option>)}</select> : <input value={editForm[f.name] ?? ''} onChange={(e) => setEditForm((p) => ({ ...p, [f.name]: e.target.value }))} className="w-full px-1.5 py-1 text-xs border rounded" />}</td>)}
-                  <td className="py-1.5 px-3"><div className="flex gap-1"><button onClick={() => handleUpdate(item.id)} disabled={saving} className="p-1 text-purple-600 hover:bg-purple-100 rounded"><Save size={13} /></button><button onClick={() => setEditingId(null)} className="p-1 text-neutral-400 hover:bg-neutral-100 rounded"><X size={13} /></button></div></td>
+                <tr key={item.id} className="border-b border-neutral-100">
+                  <td colSpan={displayCols.length + 1} className="p-2"><ChecklistForm fields={fields} initial={item} saving={saving} onSave={(form) => save(`/api/stats/checklist/${item.id}/update`, form, '更新に失敗しました')} onCancel={() => setEditingId(null)} /></td>
                 </tr>
               ) : (
-                <tr key={item.id} className="border-b border-neutral-100 hover:bg-neutral-50 group">
-                  {displayCols.map((f) => <td key={f.name} className="py-2 px-3 max-w-[140px] truncate">{Array.isArray(item[f.name]) ? (item[f.name] as string[]).join(', ') : String(item[f.name] ?? '')}</td>)}
-                  <td className="py-2 px-3">
+                <tr key={item.id} onClick={() => setDetail(item)} className="border-b border-neutral-100 hover:bg-neutral-50 group cursor-pointer align-top">
+                  {displayCols.map((name) => <td key={name} className={`py-2 px-3 whitespace-pre-wrap ${CHECKLIST_COL_CLASS[name] ?? ''}`}>{cellText(item, name)}</td>)}
+                  <td className="py-2 px-3" onClick={(e) => e.stopPropagation()}>
                     <div className="flex gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-                      <button onClick={() => { setEditingId(item.id); const form: Record<string, string> = {}; for (const f of displayCols) form[f.name] = Array.isArray(item[f.name]) ? (item[f.name] as string[]).join(', ') : String(item[f.name] ?? ''); setEditForm(form); }} className="p-1 text-neutral-400 hover:text-purple-600 hover:bg-purple-50 rounded"><Pencil size={13} /></button>
+                      <button onClick={() => setEditingId(item.id)} className="p-1 text-neutral-400 hover:text-purple-600 hover:bg-purple-50 rounded"><Pencil size={13} /></button>
                       <button onClick={() => handleDelete(item.id)} className="p-1 text-neutral-400 hover:text-red-600 hover:bg-red-50 rounded"><Trash2 size={13} /></button>
                     </div>
                   </td>
@@ -965,6 +1139,7 @@ function ChecklistPage() {
         </table>
         <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
       </div>
+      {detail && <ChecklistDetailDialog item={detail} onClose={() => setDetail(null)} />}
     </div>
   );
 }
