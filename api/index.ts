@@ -4367,7 +4367,7 @@ app.get("/api/stats/bugleak/:id/checklist-title", async (req, res) => {
     }
     const titles: string[] = [];
     // 詳細ダイアログで中身まで見せるため、属性と本文 (callout / 表など) も返す
-    const items: { id: string; title: string; testType: string; system: string; comment: string; html: string }[] = [];
+    const items: { id: string; title: string; testType: string; system: string; comment: string; condition: string; viewpoints: string; html: string }[] = [];
     for (const rel of clProp.relation) {
       try {
         const linked: any = await withNotionRetry("pages.retrieve", () =>
@@ -4387,6 +4387,8 @@ app.get("/api/stats/bugleak/:id/checklist-title", async (req, res) => {
           testType: propertyToPlainText(lp["テスト種類"]),
           system: propertyToPlainText(lp["システム"]),
           comment: propertyToPlainText(lp["コメント"]),
+          condition: propertyToPlainText(lp["適用条件"]),
+          viewpoints: propertyToPlainText(lp["確認観点"]),
           html,
         });
       } catch { titles.push(rel.id); }
@@ -4450,6 +4452,8 @@ app.get("/api/stats/checklist", async (_req, res) => {
       for (const [name, prop] of Object.entries<any>(p)) {
         if (prop.type === "relation") {
           row[name] = (prop.relation ?? []).map((r: any) => r.id);
+        } else if (prop.type === "unique_id") {
+          row[name] = String(prop.unique_id?.number ?? "");
         } else {
           row[name] = propertyToPlainText(prop);
         }
@@ -4464,6 +4468,20 @@ app.get("/api/stats/checklist", async (_req, res) => {
   } catch (error) {
     console.error("Stats checklist list error:", error);
     return res.status(500).json({ error: "Failed to load checklist" });
+  }
+});
+
+// GET /api/stats/checklist/:id/body — 本文 (図・表など) を HTML で返す。添付はファイル名のみ (中身は Notion で開く)
+app.get("/api/stats/checklist/:id/body", async (req, res) => {
+  const databaseId = process.env.NOTION_CHECKLIST_DATABASE_ID;
+  if (!notion || !databaseId) return res.status(503).json({ error: "Checklist DB not configured" });
+  try {
+    if (!(await retrievePageInDatabase(req.params.id, databaseId))) return res.status(404).json({ error: "Checklist item not found" });
+    const html = await renderBlocksToHtml(req.params.id, 0, { blocks: [] });
+    return res.json({ html: html.replace(/<a href="\/api\/report-files\/[^"]*" download>(.*?)<\/a>/g, "$1") });
+  } catch (error) {
+    console.error("Stats checklist body error:", error);
+    return res.status(500).json({ error: "Failed to load checklist body" });
   }
 });
 
