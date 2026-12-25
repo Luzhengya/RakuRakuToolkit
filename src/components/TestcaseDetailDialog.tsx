@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ChevronLeft, ChevronRight, X, Pencil, Save, Loader2, Check, AlertCircle } from 'lucide-react';
 import UcCheckGrid from './UcCheckGrid';
 import CategorySelect from './CategorySelect';
+import { TestcaseImages, useTestcaseImages } from './TestcaseImages';
 import { ui } from './shared/uiClasses';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import {
@@ -35,6 +36,7 @@ export default function TestcaseDetailDialog({
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const images = useTestcaseImages(row?.id ?? null);
   // Esc で閉じる。編集中・保存中は入力が消えるので閉じない
   useEscapeKey(onClose, !!row && !editing && !saving);
 
@@ -63,11 +65,13 @@ export default function TestcaseDetailDialog({
     for (const k of Object.keys(draft)) {
       if (draft[k] !== (row[k] ?? '')) changed[k] = draft[k];
     }
-    if (Object.keys(changed).length === 0) { setEditing(false); return; }
+    const hasFieldChange = Object.keys(changed).length > 0;
+    if (!hasFieldChange && !images.dirty) { setEditing(false); return; }
     setSaving(true);
     setError(null);
     try {
-      await onSave(row.id, changed);
+      await images.save();
+      if (hasFieldChange) await onSave(row.id, changed);
       setEditing(false);
       setSaved(true);
     } catch (e) {
@@ -147,7 +151,7 @@ export default function TestcaseDetailDialog({
       <button
         type="button"
         onClick={() => handleNav(index - 1)}
-        disabled={index <= 0}
+        disabled={saving || index <= 0}
         title="前のケース"
         className={ui.dialogNav}
       >
@@ -194,7 +198,7 @@ export default function TestcaseDetailDialog({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => { setEditing(false); setError(null); }}
+                    onClick={() => { setEditing(false); setError(null); images.reset(); }}
                     disabled={saving}
                     className={ui.btnSecondary}
                   >
@@ -203,7 +207,7 @@ export default function TestcaseDetailDialog({
                   <button
                     type="button"
                     onClick={handleSave}
-                    disabled={saving}
+                    disabled={saving || images.uploading}
                     className={ui.btnPrimary}
                   >
                     {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
@@ -246,6 +250,7 @@ export default function TestcaseDetailDialog({
                   )}
                 </div>
               ))}
+              <TestcaseImages state={images} editing={editing} saving={saving} />
             </div>
 
             <div className="space-y-4">
@@ -341,7 +346,7 @@ export default function TestcaseDetailDialog({
       <button
         type="button"
         onClick={() => handleNav(index + 1)}
-        disabled={index >= rows.length - 1}
+        disabled={saving || index >= rows.length - 1}
         title="次のケース"
         className={ui.dialogNav}
       >
