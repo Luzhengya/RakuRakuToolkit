@@ -3,6 +3,7 @@ import { ChevronDown, ExternalLink, Loader2, RefreshCw, Save } from 'lucide-reac
 import { BugLeakPage, GradeBadge, MonthCalendar, RadarChart } from './DataStatsPanel';
 import PerformanceFeedback from './PerformanceFeedback';
 import PlaywrightAutomation from './PlaywrightAutomation';
+import AiWorkflow from './AiWorkflow';
 import { Breadcrumb, CARD, CardHeader, ErrorAlert, ROW_FOCUS, TABLE_HEAD_ROW, clickableRowProps, expandableRowProps } from './shared/ui';
 import { useSubRoute } from '../hooks/useSubRoute';
 import { Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
@@ -77,8 +78,9 @@ const LEVEL_COLORS: Record<string, string> = {
   Info: 'text-blue-500',
 };
 
+// id は URL の子パスを兼ねる（#/quality/<id>）
 const TABS = [
-  { id: 'ai-issues', title: 'AIレビュー' },
+  { id: 'ai-review', title: 'AIレビュー' },
   { id: 'ai-designs', title: 'AI設計書' },
   { id: 'ai-docs', title: 'AI資料' },
   { id: 'bugleak', title: '不具合流出確認' },
@@ -811,10 +813,34 @@ interface AiDesign {
   url: string;
   title: string;
   month: string;
+  /** 工数改善（人日）の手入力値。手動予定・AI実績が揃わない成果物だけに使う */
   effortSaved: number | null;
+  manualEffort: number | null;
+  aiEffort: number | null;
+  caseCount: number | null;
   feedback: string;
   createdTime: string;
   caseNames: string[];
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** 入力済みの値だけの合計。1件も入力が無ければ null */
+function sumFilled(values: (number | null)[]): number | null {
+  const filled = values.filter((v): v is number => v != null);
+  return filled.length ? round2(filled.reduce((s, v) => s + v, 0)) : null;
+}
+
+/** 工数改善：手動予定・AI実績が両方あれば「手動予定 − AI実績」、無ければ手入力値 */
+function designEffortSaved(d: AiDesign): number | null {
+  return d.manualEffort != null && d.aiEffort != null ? round2(d.manualEffort - d.aiEffort) : d.effortSaved;
+}
+
+/** 削減率 = 1 − AI実績合計 ÷ 手動予定合計。両方入力済みの成果物だけで計算する（手動予定が0なら null） */
+function reductionRate(designs: AiDesign[]): number | null {
+  const both = designs.filter((d) => d.manualEffort != null && d.aiEffort != null);
+  const manual = both.reduce((s, d) => s + d.manualEffort!, 0);
+  return manual > 0 ? 1 - both.reduce((s, d) => s + d.aiEffort!, 0) / manual : null;
 }
 
 /** 一覧の取得（reloadKey が 0 より大きければキャッシュを無視） */
@@ -848,7 +874,7 @@ function NotionLink({ url }: { url: string }) {
   );
 }
 
-function AiDesignView({ monthKey, reloadKey, calendar }: { monthKey: string; reloadKey: number; calendar: ReactNode }) {
+function AiDesignView({ year, monthKey, reloadKey, calendar }: { year: number; monthKey: string; reloadKey: number; calendar: ReactNode }) {
   const { data, setData, error } = useQualityData<{ items: AiDesign[] }>('/api/quality/ai-designs', reloadKey);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showCount, setShowCount] = useState(LOAD_SIZE);
@@ -858,7 +884,17 @@ function AiDesignView({ monthKey, reloadKey, calendar }: { monthKey: string; rel
     () => (data?.items ?? []).filter((d) => !monthKey || d.month === monthKey),
     [data, monthKey],
   );
-  const effortTotal = Math.round(rows.reduce((s, d) => s + (d.effortSaved ?? 0), 0) * 100) / 100;
+
+  // 月次別の合計（カレンダーの年の1月〜12月。月の選択には連動しない）
+  const monthlySeries = useMemo(() => Array.from({ length: 12 }, (_, i) => {
+    const inMonth = (data?.items ?? []).filter((d) => d.month === `${year}${String(i + 1).padStart(2, '0')}`);
+    return {
+      month: `${i + 1}月`,
+      manual: sumFilled(inMonth.map((d) => d.manualEffort)) ?? 0,
+      ai: sumFilled(inMonth.map((d) => d.aiEffort)) ?? 0,
+      saved: sumFilled(inMonth.map(designEffortSaved)) ?? 0,
+    };
+  }), [data, year]);
 
   if (!data) return <LoadState error={error} />;
 
@@ -869,12 +905,47 @@ function AiDesignView({ monthKey, reloadKey, calendar }: { monthKey: string; rel
     <div className="space-y-4">
       <div className="flex flex-col md:flex-row md:items-stretch gap-4">
         <div className="flex-1 min-w-0">
-          <div className="grid grid-cols-2 gap-3 h-full">
-            <SummaryCard center label="案件数" value={rows.length} />
-            <SummaryCard center label="工数改善" value={effortTotal} sub="人日" />
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 h-full">
+            <SummaryCard center label="成果物数" value={rows.length} />
+            <SummaryCard center label="case件数" value={sumFilled(rows.map((d) => d.caseCount)) ?? '—'} />
+            <SummaryCard center label="手動予定工数" value={sumFilled(rows.map((d) => d.manualEffort)) ?? '—'} sub="人日" />
+            <SummaryCard center label="AI実績工数" value={sumFilled(rows.map((d) => d.aiEffort)) ?? '—'} sub="人日" />
+            <SummaryCard center label="工数改善" value={sumFilled(rows.map(designEffortSaved)) ?? '—'} sub="人日" />
+            <SummaryCard center label="削減率" value={formatRate(reductionRate(rows))} sub="1 − AI実績 ÷ 手動予定" />
           </div>
         </div>
         {calendar}
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <TableBox title={`月次別 手動予定・AI実績（${year}年・人日）`}>
+          <div className="h-56 p-3 overflow-hidden">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={monthlySeries} barGap={0} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#e5e5e5" vertical={false} />
+                <XAxis dataKey="month" tick={{ fontSize: 11 }} stroke="#a3a3a3" />
+                <YAxis tick={{ fontSize: 10 }} stroke="#a3a3a3" />
+                <Tooltip cursor={{ fill: 'rgba(15,23,42,0.04)' }} contentStyle={{ borderRadius: 8, fontSize: 12, border: '1px solid #e5e7eb' }} formatter={(v, name) => [`${v} 人日`, name]} />
+                <Legend iconSize={8} wrapperStyle={{ fontSize: 11 }} />
+                <Bar dataKey="manual" name="手動予定" fill="#334155" radius={[4, 4, 0, 0]} maxBarSize={18} isAnimationActive={false} />
+                <Bar dataKey="ai" name="AI実績" fill="#059669" radius={[4, 4, 0, 0]} maxBarSize={18} isAnimationActive={false} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </TableBox>
+        <TableBox title={`月次別 工数改善（${year}年・人日）`}>
+          <div className="h-56 p-3 overflow-hidden">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={monthlySeries} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#e5e5e5" vertical={false} />
+                <XAxis dataKey="month" tick={{ fontSize: 11 }} stroke="#a3a3a3" />
+                <YAxis tick={{ fontSize: 10 }} stroke="#a3a3a3" />
+                <Tooltip contentStyle={{ borderRadius: 8, fontSize: 12, border: '1px solid #e5e7eb' }} formatter={(v) => [`${v} 人日`, '工数改善']} />
+                <Line type="monotone" dataKey="saved" name="工数改善" stroke="#2563eb" strokeWidth={2} dot={{ r: 3 }} isAnimationActive={false} />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        </TableBox>
       </div>
 
       <TableBox title="成果物一覧">
@@ -884,7 +955,11 @@ function AiDesignView({ monthKey, reloadKey, calendar }: { monthKey: string; rel
               <th className="text-center px-2 py-2 font-medium w-[70px]">月次</th>
               <th className="text-left px-3 py-2 font-medium">成果物</th>
               <th className="text-left px-3 py-2 font-medium">関連案件</th>
-              <th className="text-center px-2 py-2 font-medium w-20">工数改善</th>
+              <th className="text-center px-2 py-2 font-medium w-[72px]">case件数</th>
+              <th className="text-center px-2 py-2 font-medium w-[72px]">手動予定</th>
+              <th className="text-center px-2 py-2 font-medium w-[72px]">AI実績</th>
+              <th className="text-center px-2 py-2 font-medium w-[72px]">工数改善</th>
+              <th className="text-center px-2 py-2 font-medium w-[72px]">削減率</th>
               <th className="w-8" />
             </tr>
           </thead>
@@ -899,13 +974,17 @@ function AiDesignView({ monthKey, reloadKey, calendar }: { monthKey: string; rel
                     <td className="px-3 py-2 text-neutral-600">
                       {d.caseNames.length ? d.caseNames.map((n, i) => <div key={i}>{n}</div>) : '—'}
                     </td>
-                    <td className="text-center px-2 py-2 font-bold text-neutral-800">{d.effortSaved ?? '—'}</td>
+                    <td className="text-center px-2 py-2 text-neutral-600">{d.caseCount ?? '—'}</td>
+                    <td className="text-center px-2 py-2 text-neutral-600">{d.manualEffort ?? '—'}</td>
+                    <td className="text-center px-2 py-2 text-neutral-600">{d.aiEffort ?? '—'}</td>
+                    <td className="text-center px-2 py-2 font-bold text-neutral-800">{designEffortSaved(d) ?? '—'}</td>
+                    <td className="text-center px-2 py-2 font-bold text-neutral-800">{formatRate(reductionRate([d]))}</td>
                     <td className="text-center px-2 py-2"><NotionLink url={d.url} /></td>
                   </tr>
                   {/* フィードバックは長くなるため一覧には出さず、行クリックで展開して表示・編集する */}
                   {open && (
                     <tr>
-                      <td colSpan={5} className="px-3 py-3 bg-neutral-50/60">
+                      <td colSpan={9} className="px-3 py-3 bg-neutral-50/60">
                         <div className="text-xs text-neutral-400 mb-1">フィードバック</div>
                         <FeedbackEditor
                           key={d.id + d.feedback}
@@ -919,7 +998,7 @@ function AiDesignView({ monthKey, reloadKey, calendar }: { monthKey: string; rel
                 </Fragment>
               );
             })}
-            {rows.length === 0 && <tr><td colSpan={5} className="text-center py-8 text-neutral-400">データなし</td></tr>}
+            {rows.length === 0 && <tr><td colSpan={9} className="text-center py-8 text-neutral-400">データなし</td></tr>}
           </tbody>
         </table>
         {rows.length > showCount && (
@@ -985,6 +1064,9 @@ function AiDocsView({ reloadKey }: { reloadKey: number }) {
   if (!data) return <LoadState error={error} />;
   return (
     <div className="space-y-4">
+      <TableBox title="作業フロー">
+        <AiWorkflow />
+      </TableBox>
       <TableBox title={`Skills（${data.skills.length} 件）`}>
         <table className="w-full text-xs">
           <thead>
@@ -1015,17 +1097,11 @@ function AiDocsView({ reloadKey }: { reloadKey: number }) {
 }
 
 // ── Page ──
-// ルート：#/quality（統計）／#/quality/issues（指摘一覧）／#/quality/issues/<案件ページID>（案件で絞り込み）
+// ルート：#/quality/<タブID>（TABS 参照。#/quality と未知のIDは AIレビュー）／#/quality/issues/<案件ページID>（案件の指摘一覧）
 
 export default function QualityManagement({ onBack }: { onBack: () => void }) {
   const [subRoute, setSubRoute] = useSubRoute();
-  const [tabState, setTabState] = useState<(typeof TABS)[number]['id']>('ai-issues');
-  // 不具合流出確認は URL（#/quality/bugleak）で開く。データ統計の旧URLからの転送先
-  const tab = subRoute[0] === 'bugleak' ? 'bugleak' : tabState === 'bugleak' ? 'ai-issues' : tabState;
-  const setTab = (id: (typeof TABS)[number]['id']) => {
-    setTabState(id);
-    setSubRoute(id === 'bugleak' ? ['bugleak'] : []);
-  };
+  const tab = TABS.find((t) => t.id === subRoute[0])?.id ?? 'ai-review';
   const [items, setItems] = useState<AiIssue[]>([]);
   const [cases, setCases] = useState<AiCase[]>([]);
   const [shanghaiIssues, setShanghaiIssues] = useState<ShanghaiIssue[]>([]);
@@ -1075,7 +1151,7 @@ export default function QualityManagement({ onBack }: { onBack: () => void }) {
     setCases((prev) => prev.map((c) => (c.id === caseId ? { ...c, feedback } : c)));
   };
 
-  const goStats = () => setSubRoute([]);
+  const goStats = () => setSubRoute(['ai-review']);
   const goIssues = (caseId: string) => setSubRoute(['issues', caseId]);
 
   // 案件の無い #/quality/issues は統計画面へ戻す
@@ -1103,7 +1179,7 @@ export default function QualityManagement({ onBack }: { onBack: () => void }) {
             <button
               key={t.id}
               type="button"
-              onClick={() => setTab(t.id)}
+              onClick={() => setSubRoute([t.id])}
               className={`px-4 py-2 text-sm -mb-px border-b-2 transition-colors ${tab === t.id ? 'border-neutral-900 text-neutral-900 font-medium' : 'border-transparent text-neutral-500 hover:text-neutral-800'}`}
             >
               {t.title}
@@ -1119,6 +1195,7 @@ export default function QualityManagement({ onBack }: { onBack: () => void }) {
         <PlaywrightAutomation reloadKey={reloadKey} />
       ) : !issuesOpen && tab === 'ai-designs' ? (
         <AiDesignView
+          year={filterYear}
           monthKey={monthKey}
           reloadKey={reloadKey}
           calendar={<MonthCalendar year={filterYear} month={filterMonth} onSelect={(y, m) => { setFilterYear(y); setFilterMonth(m); }} />}
@@ -1139,7 +1216,7 @@ export default function QualityManagement({ onBack }: { onBack: () => void }) {
           onFeedbackSaved={onFeedbackSaved}
           shanghaiByCmdb={shanghaiByCmdb}
         />
-      ) : tab === 'ai-issues' ? (
+      ) : tab === 'ai-review' ? (
         <AiStatsView
           scoped={scoped}
           allItems={items}
