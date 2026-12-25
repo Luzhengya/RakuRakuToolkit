@@ -77,8 +77,9 @@ const LEVEL_COLORS: Record<string, string> = {
   Info: 'text-blue-500',
 };
 
+// id は URL の子パスを兼ねる（#/quality/<id>）
 const TABS = [
-  { id: 'ai-issues', title: 'AIレビュー' },
+  { id: 'ai-review', title: 'AIレビュー' },
   { id: 'ai-designs', title: 'AI設計書' },
   { id: 'ai-docs', title: 'AI資料' },
   { id: 'bugleak', title: '不具合流出確認' },
@@ -1015,17 +1016,11 @@ function AiDocsView({ reloadKey }: { reloadKey: number }) {
 }
 
 // ── Page ──
-// ルート：#/quality（統計）／#/quality/issues（指摘一覧）／#/quality/issues/<案件ページID>（案件で絞り込み）
+// ルート：#/quality/<タブID>（TABS 参照。#/quality と未知のIDは AIレビュー）／#/quality/issues/<案件ページID>（案件の指摘一覧）
 
 export default function QualityManagement({ onBack }: { onBack: () => void }) {
   const [subRoute, setSubRoute] = useSubRoute();
-  const [tabState, setTabState] = useState<(typeof TABS)[number]['id']>('ai-issues');
-  // 不具合流出確認は URL（#/quality/bugleak）で開く。データ統計の旧URLからの転送先
-  const tab = subRoute[0] === 'bugleak' ? 'bugleak' : tabState === 'bugleak' ? 'ai-issues' : tabState;
-  const setTab = (id: (typeof TABS)[number]['id']) => {
-    setTabState(id);
-    setSubRoute(id === 'bugleak' ? ['bugleak'] : []);
-  };
+  const tab = TABS.find((t) => t.id === subRoute[0])?.id ?? 'ai-review';
   const [items, setItems] = useState<AiIssue[]>([]);
   const [cases, setCases] = useState<AiCase[]>([]);
   const [shanghaiIssues, setShanghaiIssues] = useState<ShanghaiIssue[]>([]);
@@ -1075,7 +1070,7 @@ export default function QualityManagement({ onBack }: { onBack: () => void }) {
     setCases((prev) => prev.map((c) => (c.id === caseId ? { ...c, feedback } : c)));
   };
 
-  const goStats = () => setSubRoute([]);
+  const goStats = () => setSubRoute(['ai-review']);
   const goIssues = (caseId: string) => setSubRoute(['issues', caseId]);
 
   // 案件の無い #/quality/issues は統計画面へ戻す
@@ -1103,7 +1098,7 @@ export default function QualityManagement({ onBack }: { onBack: () => void }) {
             <button
               key={t.id}
               type="button"
-              onClick={() => setTab(t.id)}
+              onClick={() => setSubRoute([t.id])}
               className={`px-4 py-2 text-sm -mb-px border-b-2 transition-colors ${tab === t.id ? 'border-neutral-900 text-neutral-900 font-medium' : 'border-transparent text-neutral-500 hover:text-neutral-800'}`}
             >
               {t.title}
@@ -1139,7 +1134,7 @@ export default function QualityManagement({ onBack }: { onBack: () => void }) {
           onFeedbackSaved={onFeedbackSaved}
           shanghaiByCmdb={shanghaiByCmdb}
         />
-      ) : tab === 'ai-issues' ? (
+      ) : tab === 'ai-review' ? (
         <AiStatsView
           scoped={scoped}
           allItems={items}
