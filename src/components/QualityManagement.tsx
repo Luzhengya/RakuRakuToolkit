@@ -3,6 +3,7 @@ import { ChevronDown, ExternalLink, Loader2, RefreshCw, Save } from 'lucide-reac
 import { BugLeakPage, GradeBadge, MonthCalendar, RadarChart } from './DataStatsPanel';
 import PerformanceFeedback from './PerformanceFeedback';
 import PlaywrightAutomation from './PlaywrightAutomation';
+import AiWorkflow from './AiWorkflow';
 import { Breadcrumb, CARD, CardHeader, ErrorAlert, ROW_FOCUS, TABLE_HEAD_ROW, clickableRowProps, expandableRowProps } from './shared/ui';
 import { useSubRoute } from '../hooks/useSubRoute';
 import { Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
@@ -1063,6 +1064,9 @@ function AiDocsView({ reloadKey }: { reloadKey: number }) {
   if (!data) return <LoadState error={error} />;
   return (
     <div className="space-y-4">
+      <TableBox title="作業フロー">
+        <AiWorkflow />
+      </TableBox>
       <TableBox title={`Skills（${data.skills.length} 件）`}>
         <table className="w-full text-xs">
           <thead>
