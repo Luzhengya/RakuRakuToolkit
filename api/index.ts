@@ -7026,6 +7026,72 @@ app.post("/api/testcase/:id/update", async (req, res) => {
   }
 });
 
+// テストケースのページ本文 (直下) にある画像ブロック
+async function listTestcaseImages(pageId: string): Promise<{ id: string; url: string }[]> {
+  const items: { id: string; url: string }[] = [];
+  let cursor: string | undefined;
+  do {
+    const r: any = await withNotionRetry("blocks.children.list", () =>
+      notion!.blocks.children.list({ block_id: pageId, start_cursor: cursor, page_size: 100 }),
+    );
+    for (const b of r.results as any[]) {
+      if (b.type !== "image") continue;
+      const url = b.image?.type === "external" ? b.image.external?.url : b.image?.file?.url;
+      if (url) items.push({ id: b.id, url });
+    }
+    cursor = r.has_more ? r.next_cursor : undefined;
+  } while (cursor);
+  return items;
+}
+
+// テストケースの截图一覧
+app.get("/api/testcase/:id/images", async (req, res) => {
+  if (!notion) return res.status(503).json({ error: "Notion 未設定" });
+  try {
+    return res.json({ items: await listTestcaseImages(req.params.id) });
+  } catch (error) {
+    console.error("Testcase images error:", error);
+    return res.status(500).json({ error: error instanceof Error ? error.message : "取得に失敗しました" });
+  }
+});
+
+// テストケースの截图を本文に追加・削除する。
+// imageIds は /api/testcase/upload-bug-image の戻り値、removeIds は画像ブロックの ID
+app.post("/api/testcase/:id/images", async (req, res) => {
+  if (!notion) return res.status(503).json({ error: "Notion 未設定" });
+  const pageId = req.params.id;
+  const toIds = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && !!x) : [];
+  const imageIds = toIds(req.body?.imageIds);
+  const removeIds = toIds(req.body?.removeIds);
+  if (imageIds.length === 0 && removeIds.length === 0) {
+    return res.status(400).json({ error: "追加または削除する画像がありません" });
+  }
+  try {
+    // 削除を先に行う。追加は1回の呼び出しなので、途中で失敗して再保存しても二重に追加されない
+    if (removeIds.length > 0) {
+      // このケースの本文にある画像だけを消す (削除済み・他ページのブロックは対象外)
+      const targets = (await listTestcaseImages(pageId)).filter((i) => removeIds.includes(i.id));
+      for (const { id } of targets) {
+        await withNotionRetry("blocks.delete", () => notion!.blocks.delete({ block_id: id }));
+      }
+    }
+    if (imageIds.length > 0) {
+      await notion.blocks.children.append({
+        block_id: pageId,
+        children: imageIds.map((id) => ({
+          type: "image" as const,
+          image: { type: "file_upload" as const, file_upload: { id } },
+        })),
+      });
+    }
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error("Testcase images update error:", error);
+    return res.status(500).json({ error: error instanceof Error ? error.message : "保存に失敗しました" });
+  }
+});
+
 // テストケース1件を削除する (Notion のアーカイブ)
 app.delete("/api/testcase/:id", async (req, res) => {
   if (!notion) {

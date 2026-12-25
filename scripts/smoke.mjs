@@ -77,6 +77,7 @@ const ERROR_CHECKS = [
   ["POST", "/api/testcase/export", {}, 400],
   ["POST", "/api/testcase/export", { rows: [] }, 400],
   ["POST", "/api/testcase/dummy-id/update", {}, 400],
+  ["POST", "/api/testcase/dummy-id/images", {}, 400],
   ["DELETE", "/api/test-center/history/no-such-entry-9999", null, 404],
 ];
 

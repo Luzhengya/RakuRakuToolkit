@@ -80,6 +80,15 @@ export function useBugScreenshots() {
     });
   };
 
+  // 全部外す (保存後・キャンセル時)。描き込み中の画像も閉じる
+  const clear = () => {
+    setScreenshots((prev) => {
+      prev.forEach((s) => URL.revokeObjectURL(s.preview));
+      return [];
+    });
+    onEditorCancel();
+  };
+
   const handlePaste = (e: { clipboardData: DataTransfer | null; preventDefault: () => void }) => {
     const items = e.clipboardData?.items;
     if (!items) return;
@@ -141,6 +150,7 @@ export function useBugScreenshots() {
     handlePaste,
     startCapture,
     removeScreenshot,
+    clear,
     openEditor,
     editor: editorImage
       ? <ScreenshotEditor imageDataUrl={editorImage} onDone={onEditorDone} onCancel={onEditorCancel} />

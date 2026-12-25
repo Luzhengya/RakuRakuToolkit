@@ -10,6 +10,7 @@ import NewTestcaseDialog from './NewTestcaseDialog';
 import ImportTestcaseDialog from './ImportTestcaseDialog';
 import UcCheckGrid from './UcCheckGrid';
 import CategorySelect from './CategorySelect';
+import { TestcaseImages, useTestcaseImages } from './TestcaseImages';
 import {
   HIGHLIGHT_FIELDS, LONG_TEXT_FIELDS, PRIMARY_FIELDS, RESULT_COLOR, RETEST_OPTIONS, SECONDARY_FIELDS,
   UC_CHECK_ITEMS, UC_EDITABLE_FIELDS, UC_HIGHLIGHT_FIELDS, UC_PRIMARY_FIELDS, UC_SECONDARY_FIELDS,
@@ -116,6 +117,7 @@ export default function TestCaseView({ onBack }: { onBack: () => void }) {
   const [transferred, setTransferred] = useState<Record<string, { id: string; no: string; status?: string }>>({});
   // ダイアログの表示モード: 詳細 / BUG移管フォーム / 移管済み BUG の内容
   const [dialogMode, setDialogMode] = useState<'detail' | 'transfer' | 'bug'>('detail');
+  const images = useTestcaseImages(detail?.id ?? null);
   // Esc で詳細を閉じる。編集中・保存中・BUG 移管の入力中は入力が消えるので閉じない
   useEscapeKey(() => setDetail(null), !!detail && !editing && !saving && dialogMode !== 'transfer');
 
@@ -342,13 +344,19 @@ export default function TestCaseView({ onBack }: { onBack: () => void }) {
       const v = draft[k];
       if (v !== (detail[k] || '')) changed[k] = v;
     }
-    if (Object.keys(changed).length === 0) {
+    const hasFieldChange = Object.keys(changed).length > 0;
+    if (!hasFieldChange && !images.dirty) {
       setEditing(false);
       return;
     }
     setSaving(true);
     setDialogError(null);
     try {
+      await images.save();
+      if (!hasFieldChange) {
+        setEditing(false);
+        return;
+      }
       const res = await fetch(`/api/testcase/${encodeURIComponent(detail.id)}/update`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -954,7 +962,7 @@ export default function TestCaseView({ onBack }: { onBack: () => void }) {
                     <>
                       <button
                         type="button"
-                        onClick={() => { setEditing(false); setDialogError(null); }}
+                        onClick={() => { setEditing(false); setDialogError(null); images.reset(); }}
                         disabled={saving}
                         className={ui.btnSecondary}
                       >
@@ -963,7 +971,7 @@ export default function TestCaseView({ onBack }: { onBack: () => void }) {
                       <button
                         type="button"
                         onClick={saveEdit}
-                        disabled={saving}
+                        disabled={saving || images.uploading}
                         className={ui.btnPrimary}
                       >
                         {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
@@ -1107,6 +1115,7 @@ export default function TestCaseView({ onBack }: { onBack: () => void }) {
                     )}
                   </div>
                 ))}
+                <TestcaseImages state={images} editing={editing} saving={saving} />
               </div>
 
               <div className="space-y-4">
