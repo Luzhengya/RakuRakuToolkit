@@ -4884,8 +4884,55 @@ app.delete("/api/stats/performance/:id", async (req, res) => {
 
 // ── 品質管理 > AI指摘分析（AI指摘明細 DB。案件は NOTION_AI_DATABASE_ID と関連付け） ──
 const AI_ISSUE_JUDGEMENTS = ["有効", "無効", "その他"];
+const AI_ISSUE_LEVELS = ["Critical", "Major", "Minor", "Info"];
+const AI_ISSUE_DIMENSIONS = ["要件追溯と範囲", "規格忠実度", "テスト類型覆盖", "可執行性", "日本語表現"];
 const AI_ISSUE_REASON_MAX = 2000; // Notion rich_text 1要素の上限
 let aiIssuesCache: { data: any; ts: number } | null = null;
+
+// 再レビュー：2回目以降のレビューで、有効な指摘が直ったかを確認した結果
+const FIX_DONE = "修正済";
+const FIX_NOT_DONE = "未修正";
+const FIX_RESULTS = [FIX_DONE, FIX_NOT_DONE, "要確認"];
+const RECHECK_MAX_ROUND = 3;
+const RECHECK_BASIS_MAX = 1000;
+// 工数改善の自動計算：AI が判定できた件数 × 1件の標準時間（分）。設定表の recheck_minutes があればその値を使う
+const RECHECK_MINUTES_DEFAULT = 10;
+const RECHECK_MINUTES_KEY = "recheck_minutes";
+const MINUTES_PER_DAY = 8 * 60;
+
+interface ShanghaiCheck { id: string; round: number | null; result: string; basis: string }
+
+const plainId = (id: string) => id.replace(/-/g, "");
+
+// 案件表「上海側確認結果」：1行＝1指摘「<指摘ページID> | 2次 | 修正済 | 根拠」（ニーズ管理 DB には書き込まない）
+function parseShanghaiChecks(text: string): ShanghaiCheck[] {
+  return text.split("\n").flatMap((line) => {
+    const [id = "", round = "", result = "", ...basis] = line.split("|").map((x) => x.trim());
+    if (!id || !FIX_RESULTS.includes(result)) return [];
+    return [{ id, round: parseInt(round, 10) || null, result, basis: basis.join(" | ") }];
+  });
+}
+
+function shanghaiChecksToRichText(checks: ShanghaiCheck[]) {
+  return checks.map((c) => ({
+    type: "text",
+    text: { content: `${c.id} | ${c.round ? `${c.round}次` : "-"} | ${c.result} | ${c.basis.replace(/\s*\n\s*/g, " ")}\n` },
+  }));
+}
+
+const toRichText = (text: string) => (text ? [{ type: "text", text: { content: text } }] : []);
+
+async function loadRecheckMinutes(): Promise<number> {
+  const databaseId = process.env.NOTION_ENV_VERSION_DATABASE_ID;
+  if (!databaseId) return RECHECK_MINUTES_DEFAULT;
+  try {
+    const minutes = Number((await queryConfigTable(databaseId))[RECHECK_MINUTES_KEY]?.value);
+    return minutes > 0 ? minutes : RECHECK_MINUTES_DEFAULT;
+  } catch (error) {
+    console.error("Recheck minutes query error:", error);
+    return RECHECK_MINUTES_DEFAULT;
+  }
+}
 
 async function queryAllPages(databaseId: string): Promise<any[]> {
   const db: any = await withNotionRetry("databases.retrieve", () =>
@@ -4971,7 +5018,9 @@ app.get("/api/quality/ai-issues", async (req, res) => {
     return res.json(aiIssuesCache.data);
   }
   try {
-    const [issuePages, casePages] = await Promise.all([queryAllPages(issueDbId), queryAllPages(caseDbId)]);
+    const [issuePages, casePages, recheckMinutes] = await Promise.all([
+      queryAllPages(issueDbId), queryAllPages(caseDbId), loadRecheckMinutes(),
+    ]);
     const cases = casePages.map((page: any) => {
       const p = page.properties ?? {};
       return {
@@ -4992,6 +5041,11 @@ app.get("/api/quality/ai-issues", async (req, res) => {
           日本語表現: p["日本語表現"]?.number ?? null,
         },
         feedback: propertyToPlainText(p["フィードバック"]),
+        // レビュー回数が空の案件は1次レビューのみ
+        reviewRound: p["レビュー回数"]?.number ?? 1,
+        // 再レビューで節約した工数（人日）
+        recheckEffort: ((p["AI確認件数"]?.number ?? 0) * recheckMinutes) / MINUTES_PER_DAY,
+        shanghaiChecks: parseShanghaiChecks(propertyToPlainText(p["上海側確認結果"])),
       };
     });
     const items = issuePages.map((page: any) => {
@@ -5013,6 +5067,10 @@ app.get("/api/quality/ai-issues", async (req, res) => {
         assignees: peopleToEmails(p["担当者"]).split(", ").filter(Boolean),
         managers: peopleToEmails(p["管理者"]).split(", ").filter(Boolean),
         handled: propertyToPlainText(p["対応状況"]) === "対応済",
+        foundRound: p["発見回"]?.number ?? 1,
+        checkRound: p["確認回"]?.number ?? null,
+        fixResult: propertyToPlainText(p["修正結果"]),
+        fixBasis: propertyToPlainText(p["確認根拠"]),
         createdTime: page.created_time ?? "",
       };
     });
@@ -5076,6 +5134,193 @@ app.post("/api/quality/ai-issues/:id/handled", async (req, res) => {
   } catch (error) {
     console.error("Quality AI issue handled error:", error);
     return res.status(500).json({ error: "Failed to update handled status" });
+  }
+});
+
+// 修正結果の更新内容。未修正なら担当者の ToDo に戻す
+function fixResultProperties(result: string) {
+  return {
+    "修正結果": { select: result ? { name: result } : null },
+    ...(result === FIX_NOT_DONE ? { "対応状況": { select: { name: "未対応" } } } : {}),
+  };
+}
+
+// POST /api/quality/ai-issues/:id/fix-result — 修正結果を人が直す（空文字＝未確認に戻す）
+app.post("/api/quality/ai-issues/:id/fix-result", async (req, res) => {
+  if (!notion) return res.status(503).json({ error: "Notion API credentials not configured" });
+  const result = String(req.body?.result ?? "").trim();
+  if (result && !FIX_RESULTS.includes(result)) return res.status(400).json({ error: "invalid result" });
+  try {
+    await withNotionRetry("pages.update", () =>
+      notion!.pages.update({ page_id: req.params.id, properties: fixResultProperties(result) as any }),
+    );
+    aiIssuesCache = null;
+    return res.json({ ok: true, result });
+  } catch (error) {
+    console.error("Quality AI issue fix result error:", error);
+    return res.status(500).json({ error: "Failed to update fix result" });
+  }
+});
+
+// POST /api/quality/ai-cases/:id/shanghai-result — 上海側指摘の修正結果を人が直す（空文字＝未確認に戻す）
+app.post("/api/quality/ai-cases/:id/shanghai-result", async (req, res) => {
+  if (!notion) return res.status(503).json({ error: "Notion API credentials not configured" });
+  const issueId = String(req.body?.issueId ?? "").trim();
+  const result = String(req.body?.result ?? "").trim();
+  if (!/^[0-9a-f-]{32,36}$/i.test(issueId)) return res.status(400).json({ error: "invalid issueId" });
+  if (result && !FIX_RESULTS.includes(result)) return res.status(400).json({ error: "invalid result" });
+  try {
+    const page: any = await withNotionRetry("pages.retrieve", () => notion!.pages.retrieve({ page_id: req.params.id }));
+    const checks = parseShanghaiChecks(propertyToPlainText(page.properties?.["上海側確認結果"]));
+    const prev = checks.find((c) => plainId(c.id) === plainId(issueId));
+    const next = checks.filter((c) => c !== prev);
+    if (result) next.push({ id: issueId, round: prev?.round ?? null, result, basis: prev?.basis ?? "" });
+    await withNotionRetry("pages.update", () =>
+      notion!.pages.update({
+        page_id: req.params.id,
+        properties: { "上海側確認結果": { rich_text: shanghaiChecksToRichText(next) } } as any,
+      }),
+    );
+    aiIssuesCache = null;
+    return res.json({ ok: true, shanghaiChecks: next });
+  } catch (error) {
+    console.error("Quality shanghai result error:", error);
+    return res.status(500).json({ error: "Failed to update shanghai result" });
+  }
+});
+
+// POST /api/quality/ai-cases/:id/recheck — 再レビュー（2次・3次）の結果を登録する。
+// body: { round, issues: [{id,result,basis}], shanghai: [{id,result,basis}], newIssues: [{no,level,dimension,problem,tc,fix,other}] }
+// 案件ページは最後に更新するため、途中で失敗しても同じ内容で再実行できる
+app.post("/api/quality/ai-cases/:id/recheck", async (req, res) => {
+  const issueDbId = process.env.NOTION_AI_ISSUE_DATABASE_ID;
+  if (!notion || !issueDbId) return res.status(503).json({ error: "AI issue database not configured" });
+  const text = (v: unknown) => String(v ?? "").trim();
+  const round = Number(req.body?.round);
+  const toChecks = (list: unknown) =>
+    (Array.isArray(list) ? list : []).map((x: any) => ({ id: text(x?.id), result: text(x?.result), basis: text(x?.basis) }));
+  const issues = toChecks(req.body?.issues);
+  const shanghai = toChecks(req.body?.shanghai);
+  const newIssues = (Array.isArray(req.body?.newIssues) ? req.body.newIssues : []).map((x: any) => ({
+    no: text(x?.no), level: text(x?.level), dimension: text(x?.dimension), problem: text(x?.problem),
+    tc: text(x?.tc), fix: text(x?.fix), other: text(x?.other),
+  }));
+  if (!Number.isInteger(round) || round < 2 || round > RECHECK_MAX_ROUND) {
+    return res.status(400).json({ error: `round must be 2 to ${RECHECK_MAX_ROUND}` });
+  }
+  if ([...issues, ...shanghai].some((c) => !c.id || !FIX_RESULTS.includes(c.result) || !c.basis || c.basis.length > RECHECK_BASIS_MAX)) {
+    return res.status(400).json({ error: `each check needs id, result and basis (${RECHECK_BASIS_MAX} characters or less)` });
+  }
+  if (new Set([...issues, ...shanghai].map((c) => plainId(c.id))).size !== issues.length + shanghai.length) {
+    return res.status(400).json({ error: "duplicate id" });
+  }
+  if (newIssues.some((n: any) => !n.no || !n.problem || !AI_ISSUE_LEVELS.includes(n.level) || !AI_ISSUE_DIMENSIONS.includes(n.dimension)
+    || Object.values(n).some((v) => (v as string).length > AI_ISSUE_REASON_MAX))) {
+    return res.status(400).json({ error: "invalid newIssues" });
+  }
+  try {
+    const casePage: any = await withNotionRetry("pages.retrieve", () => notion!.pages.retrieve({ page_id: req.params.id }));
+    const caseProps = casePage.properties ?? {};
+    const currentRound = caseProps["レビュー回数"]?.number ?? 1;
+    if (round !== currentRound && round !== currentRound + 1) {
+      return res.status(409).json({ error: `current round is ${currentRound}` });
+    }
+    const caseId = plainId(req.params.id);
+    const [allIssuePages, allShanghai] = await Promise.all([queryAllPages(issueDbId), loadShanghaiIssues()]);
+    const issuePages = allIssuePages.filter((page: any) => plainId(page.properties?.["案件"]?.relation?.[0]?.id ?? "") === caseId);
+    const cmdb = extractCmdbNo(propertyToPlainText(caseProps["名称"]));
+    const shanghaiIds = new Set(allShanghai.filter((n) => n.cmdb === cmdb).map((n) => plainId(n.id)));
+    const checks = parseShanghaiChecks(propertyToPlainText(caseProps["上海側確認結果"]));
+
+    const unjudged = issuePages.filter((page: any) =>
+      !propertyToPlainText(page.properties["人工判断"]) && page.properties["発見回"]?.number !== round).length;
+    if (unjudged > 0) return res.status(409).json({ error: `${unjudged} issues are not judged yet` });
+
+    const validPages = new Map<string, any>(
+      issuePages.filter((page: any) => propertyToPlainText(page.properties["人工判断"]) === "有効").map((page: any) => [plainId(page.id), page]),
+    );
+    if (issues.some((c) => !validPages.has(plainId(c.id))) || shanghai.some((c) => !shanghaiIds.has(plainId(c.id)))) {
+      return res.status(400).json({ error: "some ids are not valid issues of this case" });
+    }
+    // 確認漏れの防止：まだ修正済でない指摘は、この回ですべて確認する（今回見つけた指摘と、この回で確認済みの指摘は除く）
+    const sent = new Set([...issues, ...shanghai].map((c) => plainId(c.id)));
+    const missing = [
+      ...[...validPages].filter(([, page]) =>
+        propertyToPlainText(page.properties["修正結果"]) !== FIX_DONE
+        && page.properties["確認回"]?.number !== round && page.properties["発見回"]?.number !== round).map(([id]) => id),
+      ...[...shanghaiIds].filter((id) => {
+        const c = checks.find((x) => plainId(x.id) === id);
+        return c?.result !== FIX_DONE && c?.round !== round;
+      }),
+    ].filter((id) => !sent.has(id));
+    if (missing.length > 0) return res.status(400).json({ error: `${missing.length} issues are not checked`, missing });
+
+    // 節約した工数の対象＝AI が判定できた件数（要確認は人が見るため除く）。同じ回の再実行では二重に数えない
+    const redo = round === currentRound;
+    const counted = [
+      ...issues.filter((c) => !redo || validPages.get(plainId(c.id)).properties["確認回"]?.number !== round),
+      ...shanghai.filter((c) => !redo || checks.find((x) => plainId(x.id) === plainId(c.id))?.round !== round),
+    ].filter((c) => c.result === FIX_DONE || c.result === FIX_NOT_DONE).length;
+
+    for (const c of issues) {
+      await withNotionRetry("pages.update", () =>
+        notion!.pages.update({
+          page_id: c.id,
+          properties: { ...fixResultProperties(c.result), "確認回": { number: round }, "確認根拠": { rich_text: toRichText(c.basis) } } as any,
+        }),
+      );
+    }
+
+    // 修正が原因の新しい指摘。担当者・管理者は同じ案件の指摘から引き継ぐ
+    const existingNos = new Set(
+      issuePages.filter((page: any) => page.properties["発見回"]?.number === round).map((page: any) => propertyToPlainText(page.properties["指摘番号"])),
+    );
+    const peopleOf = (key: string) => {
+      const people = issuePages.map((page: any) => page.properties[key]?.people ?? []).find((list: any[]) => list.length > 0) ?? [];
+      return { people: people.map((x: any) => ({ id: x.id })) };
+    };
+    const toCreate = newIssues.filter((n: any) => !existingNos.has(n.no));
+    if (toCreate.length > 0) {
+      const db: any = await withNotionRetry("databases.retrieve", () => notion!.databases.retrieve({ database_id: issueDbId }));
+      const dataSourceId = db?.data_sources?.[0]?.id as string;
+      for (const n of toCreate) {
+        await notion!.pages.create({
+          parent: { type: "data_source_id", data_source_id: dataSourceId },
+          properties: {
+            "問題": { title: toRichText(n.problem) },
+            "案件": { relation: [{ id: req.params.id }] },
+            "指摘番号": { rich_text: toRichText(n.no) },
+            "重要度": { select: { name: n.level } },
+            "評価標準": { select: { name: n.dimension } },
+            "該当TC": { rich_text: toRichText(n.tc) },
+            "修正案": { rich_text: toRichText(n.fix) },
+            "その他記載": { rich_text: toRichText(n.other) },
+            "担当者": peopleOf("担当者"),
+            "管理者": peopleOf("管理者"),
+            "発見回": { number: round },
+          },
+        } as any);
+      }
+    }
+
+    const shanghaiSent = new Set(shanghai.map((c) => plainId(c.id)));
+    const nextChecks = [...checks.filter((c) => !shanghaiSent.has(plainId(c.id))), ...shanghai.map((c) => ({ ...c, round }))];
+    await withNotionRetry("pages.update", () =>
+      notion!.pages.update({
+        page_id: req.params.id,
+        properties: {
+          "レビュー回数": { number: round },
+          "AI確認件数": { number: (caseProps["AI確認件数"]?.number ?? 0) + counted },
+          "上海側確認結果": { rich_text: shanghaiChecksToRichText(nextChecks) },
+        } as any,
+      }),
+    );
+    return res.json({ ok: true, round, checked: issues.length + shanghai.length, counted, created: toCreate.length });
+  } catch (error) {
+    console.error("Quality AI case recheck error:", error);
+    return res.status(500).json({ error: "Failed to save recheck results" });
+  } finally {
+    aiIssuesCache = null;
   }
 });
 
