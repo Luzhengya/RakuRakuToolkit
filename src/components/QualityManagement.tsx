@@ -23,6 +23,20 @@ interface AiIssue {
   other: string;
   judgement: string;
   reason: string;
+  /** 見つけたレビューの回（1〜3） */
+  foundRound: number;
+  /** 最後に確認した再レビューの回（未確認は null） */
+  checkRound: number | null;
+  fixResult: string;
+  fixBasis: string;
+}
+
+/** 上海側指摘の再レビュー結果（案件に保存） */
+interface ShanghaiCheck {
+  id: string;
+  round: number | null;
+  result: string;
+  basis: string;
 }
 
 interface AiCase {
@@ -36,6 +50,10 @@ interface AiCase {
   totalCases: number | null;
   dimScores: Record<string, number | null>;
   feedback: string;
+  reviewRound: number;
+  /** 再レビューで節約した工数（人日。自動計算） */
+  recheckEffort: number;
+  shanghaiChecks: ShanghaiCheck[];
 }
 
 /** 上海側指摘（案件管理で追加した指摘。ニーズ管理 DB） */
@@ -61,6 +79,19 @@ const DIMENSIONS = ['要件追溯と範囲', '規格忠実度', 'テスト類型
 const REASON_MAX = 2000;
 const LOAD_SIZE = 10;
 const CRITICAL = 'Critical';
+/** 未処理の件数に数える重要度 */
+const SERIOUS_LEVELS = [CRITICAL, 'Major'];
+const FIX_DONE = '修正済';
+const FIX_RESULTS = [FIX_DONE, '未修正', '要確認'];
+const UNCHECKED = '未確認';
+/** 再レビューは3次まで。3次の後も残った指摘は人が決める */
+const MAX_ROUND = 3;
+const FIX_COLORS: Record<string, string> = {
+  修正済: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  未修正: 'bg-red-50 text-red-700 border-red-200',
+  要確認: 'bg-amber-50 text-amber-700 border-amber-200',
+  [UNCHECKED]: 'bg-neutral-50 text-neutral-500 border-neutral-200',
+};
 /** Critical 行の強調（背景） */
 const CRITICAL_ROW = 'bg-red-50/70';
 
@@ -94,6 +125,8 @@ const judgeOf = (it: AiIssue) => it.judgement || UNJUDGED;
 
 /** 案件名の先頭の数字を CMDB 番号とみなす（上海側指摘との突き合わせ用） */
 const cmdbOf = (title: string) => title.trim().match(/^(\d+)/)?.[1] ?? '';
+
+const shanghaiCheckOf = (c: AiCase | undefined, id: string) => c?.shanghaiChecks.find((x) => x.id === id);
 
 /** 重要度の並び順（Critical → Major → Minor → Info → 未設定）。Array.sort は安定なので同順位は元の順を保つ */
 const levelRank = (level: string) => { const i = LEVELS.indexOf(level); return i < 0 ? LEVELS.length : i; };
@@ -129,7 +162,7 @@ function countBy(items: AiIssue[], keys: string[], keyOf: (it: AiIssue) => strin
 
 // ── Sub components ──
 
-function SummaryCard({ label, value, sub, center }: { label: string; value: string | number; sub?: string; center?: boolean }) {
+function SummaryCard({ label, value, sub, center }: { label: string; value: string | number; sub?: ReactNode; center?: boolean }) {
   // center：ラベルは左上、数字はカード中央。補足は下部の固定高さ枠に置き、補足の有無・行数で数字の高さがずれないようにする
   if (center) {
     return (
@@ -213,6 +246,19 @@ interface CaseRow extends CountRow {
   /** 重要度ごとの有効件数 */
   validByLevel: Record<string, number>;
   shanghai: number;
+  round: number;
+  /** 未処理の件数（修正済でない Critical／Major の有効指摘＋上海側指摘） */
+  pending: number;
+}
+
+/** 未処理の表示。未判断の指摘が残る案件は件数が決まらないため「判断待ち」とする */
+function PendingBadge({ row }: { row: CaseRow }) {
+  const cls = 'inline-block px-1.5 py-0.5 rounded border text-[10px] whitespace-nowrap';
+  if ((row.counts[UNJUDGED] ?? 0) > 0) return <span className={`${cls} ${FIX_COLORS[UNCHECKED]}`}>判断待ち</span>;
+  if (row.pending === 0) return <span className={`${cls} ${FIX_COLORS[FIX_DONE]}`}>対応完了</span>;
+  return row.round >= MAX_ROUND
+    ? <span className={`${cls} ${FIX_COLORS['未修正']}`}>{row.pending}件・要対応</span>
+    : <span className={`${cls} ${FIX_COLORS['要確認']}`}>{row.pending}件</span>;
 }
 
 /** 案件一覧：月次の新しい順。行クリックで指摘一覧をその案件で絞り込む */
@@ -235,6 +281,8 @@ function CaseTable({ rows, onSelect }: {
             <th className="text-center px-2 py-2 font-medium w-14">合計</th>
             <th className="text-center px-2 py-2 font-medium w-14">有効率</th>
             <th className="text-center px-2 py-2 font-medium w-14">上海側</th>
+            <th className="text-center px-2 py-2 font-medium w-20">回数</th>
+            <th className="text-center px-2 py-2 font-medium w-20">未処理</th>
             <th className="w-8" />
           </tr>
         </thead>
@@ -252,6 +300,8 @@ function CaseTable({ rows, onSelect }: {
               <td className="text-center px-2 py-2 font-bold text-neutral-800">{r.total}</td>
               <td className="text-center px-2 py-2 font-bold text-neutral-800">{formatRate(validRate(r.counts))}</td>
               <td className={`text-center px-2 py-2 ${r.shanghai > 0 ? 'text-neutral-800 font-bold' : 'text-neutral-300'}`}>{r.shanghai}</td>
+              <td className="text-center px-2 py-2 text-neutral-600 whitespace-nowrap">{r.round}次レビュー</td>
+              <td className="text-center px-2 py-2"><PendingBadge row={r} /></td>
               <td className="text-center px-2 py-2">
                 {r.url && (
                   <a href={r.url} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()} title="Notionで開く" className="text-neutral-400 hover:text-neutral-800">
@@ -261,7 +311,7 @@ function CaseTable({ rows, onSelect }: {
               </td>
             </tr>
           ))}
-          {rows.length === 0 && <tr><td colSpan={12} className="text-center py-8 text-neutral-400">データなし</td></tr>}
+          {rows.length === 0 && <tr><td colSpan={13} className="text-center py-8 text-neutral-400">データなし</td></tr>}
         </tbody>
       </table>
       {rows.length > showCount && (
@@ -326,6 +376,46 @@ function IssueEditor({ issue, onSaved }: { issue: AiIssue; onSaved: (judgement: 
       </button>
       {error && <span className="text-xs text-red-600 self-center">{error}</span>}
     </div>
+  );
+}
+
+/** 再レビューの状態を人が直す。選ぶとすぐに保存する */
+function FixResultEditor({ value, endpoint, extra, onSaved }: {
+  value: string;
+  endpoint: string;
+  extra?: Record<string, string>;
+  onSaved: (result: string) => void;
+}) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(false);
+
+  const save = (result: string) => {
+    setSaving(true);
+    setError(false);
+    fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...extra, result }),
+    })
+      .then((r) => { if (!r.ok) throw new Error(); onSaved(result); })
+      .catch(() => setError(true))
+      .finally(() => setSaving(false));
+  };
+
+  return (
+    <span className="inline-flex items-center gap-1">
+      <select
+        value={value}
+        onChange={(e) => save(e.target.value)}
+        disabled={saving}
+        aria-label="状態"
+        className={`border rounded px-1.5 py-0.5 text-xs ${FIX_COLORS[value || UNCHECKED]}`}
+      >
+        <option value="">{UNCHECKED}</option>
+        {FIX_RESULTS.map((r) => <option key={r} value={r}>{r}</option>)}
+      </select>
+      {error && <span className="text-xs text-red-600">保存に失敗しました</span>}
+    </span>
   );
 }
 
@@ -399,6 +489,13 @@ function AiStatsView({ scoped, allItems, year, monthKey, caseMap, scopeLabel, ca
     return Math.round(sum * 100) / 100;
   }, [caseMap, monthKey]);
 
+  // 再レビューで節約した工数（人日）。範囲は改善工数の合計と同じ
+  const recheckTotal = useMemo(() => {
+    let sum = 0;
+    for (const c of caseMap.values()) if (!monthKey || c.month === monthKey) sum += c.recheckEffort;
+    return sum;
+  }, [caseMap, monthKey]);
+
   // 月次別の AI有効指摘件数・Critical有効件数・上海側指摘件数（カレンダーの年の1月〜12月。月の選択には連動しない）
   const monthlySeries = useMemo(() => {
     const byMonth = new Map<string, { valid: number; critical: number; shanghai: number }>();
@@ -452,8 +549,13 @@ function AiStatsView({ scoped, allItems, year, monthKey, caseMap, scopeLabel, ca
         scoped.filter((it) => it.caseId === caseIds[i] && it.level === l && it.judgement === '有効').length,
       ])),
       shanghai: shanghaiOf(caseIds[i]),
+      round: caseMap.get(caseIds[i])?.reviewRound ?? 1,
+      pending: scoped.filter((it) => it.caseId === caseIds[i] && it.judgement === '有効'
+        && SERIOUS_LEVELS.includes(it.level) && it.fixResult !== FIX_DONE).length
+        + (shanghaiByCmdb.get(cmdbOf(caseMap.get(caseIds[i])?.title ?? '')) ?? [])
+          .filter((n) => shanghaiCheckOf(caseMap.get(caseIds[i]), n.id)?.result !== FIX_DONE).length,
     })),
-    [scoped, caseIds, caseMap, shanghaiOf],
+    [scoped, caseIds, caseMap, shanghaiOf, shanghaiByCmdb],
   );
 
   return (
@@ -466,7 +568,14 @@ function AiStatsView({ scoped, allItems, year, monthKey, caseMap, scopeLabel, ca
             <SummaryCard center label="未判断" value={summary.unjudged} />
             <SummaryCard center label="有効率" value={formatRate(summary.rate)} sub="有効 ÷ 判断済み" />
             <SummaryCard center label="上海側指摘" value={shanghaiTotal} />
-            <SummaryCard center label="工数改善" value={effortTotal} sub="人日" />
+            <SummaryCard center label="工数改善" value={effortTotal} sub={(
+              <>
+                人日
+                {recheckTotal > 0 && (
+                  <div className="-mx-2 text-[10px] whitespace-nowrap">{Math.round((effortTotal + recheckTotal) * 100) / 100}（再レビュー含む）</div>
+                )}
+              </>
+            )} />
           </div>
         </div>
         {calendar}
@@ -681,10 +790,12 @@ function CaseAnalysis({ caseInfo, issues, shanghaiCount, onFeedbackSaved }: {
 
 // ── 指摘一覧（子画面） ──
 
-function IssueListView({ scoped, caseMap, caseId, onCaseChange, onSaved, onFeedbackSaved, shanghaiByCmdb }: Omit<ScopeProps, 'scopeLabel'> & {
+function IssueListView({ scoped, caseMap, caseId, onCaseChange, onSaved, onFixSaved, onShanghaiSaved, onFeedbackSaved, shanghaiByCmdb }: Omit<ScopeProps, 'scopeLabel'> & {
   caseId: string;
   onCaseChange: (caseId: string) => void;
   onSaved: (id: string, judgement: string, reason: string) => void;
+  onFixSaved: (id: string, result: string) => void;
+  onShanghaiSaved: (caseId: string, issueId: string, result: string) => void;
   onFeedbackSaved: (caseId: string, feedback: string) => void;
   shanghaiByCmdb: ShanghaiMap;
 }) {
@@ -748,6 +859,11 @@ function IssueListView({ scoped, caseMap, caseId, onCaseChange, onSaved, onFeedb
                   <span className="w-28 shrink-0 text-neutral-500 truncate">{it.dimension || '—'}</span>
                   <span className="flex-1 truncate text-neutral-800">{it.problem}</span>
                   <span className={`shrink-0 px-1.5 py-0.5 rounded border text-[10px] ${JUDGE_COLORS[judge]}`}>{judge}</span>
+                  <span className="w-14 shrink-0 text-center">
+                    {it.judgement === '有効'
+                      ? <span className={`px-1.5 py-0.5 rounded border text-[10px] ${FIX_COLORS[it.fixResult || UNCHECKED]}`}>{it.fixResult || UNCHECKED}</span>
+                      : <span className="text-neutral-300">—</span>}
+                  </span>
                 </button>
                 {open && (
                   <div className="px-8 pb-3 space-y-2 text-xs">
@@ -756,6 +872,14 @@ function IssueListView({ scoped, caseMap, caseId, onCaseChange, onSaved, onFeedb
                     <DetailRow label="該当TC" value={it.tc} />
                     <DetailRow label="修正案" value={it.fix} />
                     <DetailRow label="その他記載" value={it.other} />
+                    <DetailRow label="発見" value={it.foundRound > 1 ? `${it.foundRound}次レビュー（修正が原因の指摘）` : ''} />
+                    <DetailRow label="確認根拠" value={it.fixBasis && `${it.checkRound ? `【${it.checkRound}次】` : ''}${it.fixBasis}`} />
+                    {it.judgement === '有効' && (
+                      <div className="grid grid-cols-[80px_1fr] gap-2 items-center">
+                        <span className="text-neutral-400">状態</span>
+                        <FixResultEditor value={it.fixResult} endpoint={`/api/quality/ai-issues/${it.id}/fix-result`} onSaved={(r) => onFixSaved(it.id, r)} />
+                      </div>
+                    )}
                     <IssueEditor key={`${it.judgement}|${it.reason}`} issue={it} onSaved={(j, r) => onSaved(it.id, j, r)} />
                     <a href={it.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-neutral-500 hover:text-neutral-900">
                       <ExternalLink size={11} />Notionで開く
@@ -774,7 +898,8 @@ function IssueListView({ scoped, caseMap, caseId, onCaseChange, onSaved, onFeedb
           <thead>
             <tr className={TABLE_HEAD_ROW}>
               <th className="text-left px-3 py-2 font-medium">内容</th>
-              <th className="text-center px-2 py-2 font-medium w-20">状態</th>
+              <th className="text-center px-2 py-2 font-medium w-20">対応</th>
+              <th className="text-center px-2 py-2 font-medium w-24">状態</th>
               <th className="text-center px-2 py-2 font-medium w-16">優先度</th>
               <th className="text-center px-2 py-2 font-medium w-28">請求者</th>
               <th className="text-center px-2 py-2 font-medium w-24">提出日</th>
@@ -782,10 +907,23 @@ function IssueListView({ scoped, caseMap, caseId, onCaseChange, onSaved, onFeedb
             </tr>
           </thead>
           <tbody className="divide-y divide-neutral-50">
-            {shanghai.map((n) => (
+            {shanghai.map((n) => {
+              const check = shanghaiCheckOf(caseInfo, n.id);
+              return (
               <tr key={n.id} className="hover:bg-neutral-50/50">
-                <td className="px-3 py-2 text-neutral-800 whitespace-pre-wrap break-words">{n.title || '—'}</td>
+                <td className="px-3 py-2 text-neutral-800 whitespace-pre-wrap break-words">
+                  {n.title || '—'}
+                  {check?.basis && <div className="mt-1 text-neutral-500">{`確認根拠：${check.round ? `【${check.round}次】` : ''}${check.basis}`}</div>}
+                </td>
                 <td className="text-center px-2 py-2 text-neutral-600">{n.status || '—'}</td>
+                <td className="text-center px-2 py-2">
+                  <FixResultEditor
+                    value={check?.result ?? ''}
+                    endpoint={`/api/quality/ai-cases/${caseId}/shanghai-result`}
+                    extra={{ issueId: n.id }}
+                    onSaved={(r) => onShanghaiSaved(caseId, n.id, r)}
+                  />
+                </td>
                 <td className="text-center px-2 py-2 text-neutral-600">{n.priority || '—'}</td>
                 <td className="text-center px-2 py-2 text-neutral-600">{n.requester || '—'}</td>
                 <td className="text-center px-2 py-2 text-neutral-500">{n.createdTime ? n.createdTime.slice(0, 10) : '—'}</td>
@@ -797,8 +935,9 @@ function IssueListView({ scoped, caseMap, caseId, onCaseChange, onSaved, onFeedb
                   )}
                 </td>
               </tr>
-            ))}
-            {shanghai.length === 0 && <tr><td colSpan={6} className="text-center py-6 text-neutral-400">上海側指摘なし</td></tr>}
+              );
+            })}
+            {shanghai.length === 0 && <tr><td colSpan={7} className="text-center py-6 text-neutral-400">上海側指摘なし</td></tr>}
           </tbody>
         </table>
       </TableBox>
@@ -1147,6 +1286,19 @@ export default function QualityManagement({ onBack }: { onBack: () => void }) {
     setItems((prev) => prev.map((it) => (it.id === id ? { ...it, judgement, reason } : it)));
   };
 
+  const onFixSaved = (id: string, fixResult: string) => {
+    setItems((prev) => prev.map((it) => (it.id === id ? { ...it, fixResult } : it)));
+  };
+
+  const onShanghaiSaved = (caseId: string, issueId: string, result: string) => {
+    setCases((prev) => prev.map((c) => {
+      if (c.id !== caseId) return c;
+      const old = shanghaiCheckOf(c, issueId);
+      const rest = c.shanghaiChecks.filter((x) => x !== old);
+      return { ...c, shanghaiChecks: result ? [...rest, { id: issueId, round: old?.round ?? null, basis: old?.basis ?? '', result }] : rest };
+    }));
+  };
+
   const onFeedbackSaved = (caseId: string, feedback: string) => {
     setCases((prev) => prev.map((c) => (c.id === caseId ? { ...c, feedback } : c)));
   };
@@ -1213,6 +1365,8 @@ export default function QualityManagement({ onBack }: { onBack: () => void }) {
           caseId={routeCaseId}
           onCaseChange={goIssues}
           onSaved={onSaved}
+          onFixSaved={onFixSaved}
+          onShanghaiSaved={onShanghaiSaved}
           onFeedbackSaved={onFeedbackSaved}
           shanghaiByCmdb={shanghaiByCmdb}
         />
